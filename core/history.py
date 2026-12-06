@@ -2,6 +2,7 @@
 """操作履歴 v2: 操作単位で記録、直近50操作。バッチ単位Undo対応。
 
 op種別: move（src←dstへ戻す） / copy（dstを削除） / copy_dual（dst,dst2を削除）
+       / extract（zip の展開を取り消す） / create（作ったファイルを削除・フォルダは空なら削除）
 旧形式（バッチの入れ子配列）は読み込み時に自動移行。
 """
 import json
@@ -78,6 +79,21 @@ class History:
                 if log_cb:
                     log_cb(f"[Undo] コピー削除: {os.path.basename(op['dst'])}"
                            + ("（2箇所）" if kind == "copy_dual" else ""))
+            elif kind == "extract":
+                from core.unzip import undo_extract
+                undo_extract(op, log_cb)
+            elif kind == "create":
+                p = op["dst"]
+                if os.path.isdir(p):
+                    try:
+                        os.rmdir(p)  # 空のときだけ（中身を足していたら残す）
+                    except OSError:
+                        if log_cb:
+                            log_cb(f"[Undo] {os.path.basename(p)}: 中にファイルがあるため残しました")
+                elif os.path.exists(p):
+                    _remove_file(p)
+                if log_cb:
+                    log_cb(f"[Undo] 作成した物を削除: {os.path.basename(p)}")
             else:
                 return self.GONE
             return self.OK

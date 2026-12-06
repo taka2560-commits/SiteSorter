@@ -59,6 +59,7 @@ class DropZone(QWidget):
         self._open_target = None  # 「開く」で表示する移動先
         self._hover = None        # ドラッグ中に指している枠（None=通常 / submit / receive）
         self._auto_shown = False  # 「送る」で処理するために一時的に表示したか
+        self._gen = 0             # ドロップごとに増やす（前のドロップの展開完了で表示を上書きしない）
         self._reset_timer = QTimer(self)
         self._reset_timer.setSingleShot(True)
         self._reset_timer.timeout.connect(self._reset_label)
@@ -210,6 +211,7 @@ class DropZone(QWidget):
         ドロップしたファイルの画像がしばらく画面に残ってしまう。
         """
         base = self.settings.get("site_folder")
+        self._gen += 1
         self._clear_undo()
         if not base or not os.path.isdir(base):
             # 見つからない現場（ドライブ未接続・名前変更）に構成フォルダを作り直して
@@ -247,11 +249,22 @@ class DropZone(QWidget):
         if sk:
             self.main_window.add_retry_items(sk)
         self.setStyleSheet(self._idle)
-        self._show_result(base, ops, sk, toggle)
+        gen = self._gen
+        show = lambda **kw: gen == self._gen and self._show_result(base, ops, sk, toggle, **kw)
+        extracting = self.main_window.extract_received(
+            base, ops,
+            on_done=lambda ext: show(extracted=ext),
+            on_progress=lambda v, _name: show(extracting=v))
+        self._show_result(base, ops, sk, toggle, extracting=0 if extracting else None)
         self.main_window.refresh_inbox()
 
-    def _show_result(self, base: str, ops: list, skipped: list, toggle):
-        """どこへ仕分けたか・未処理の有無を、ドロップした場所に表示する"""
+    def _show_result(self, base: str, ops: list, skipped: list, toggle,
+                     extracting=None, extracted=None):
+        """どこへ仕分けたか・未処理の有無を、ドロップした場所に表示する。
+
+        extracting: 受領 zip を展開中なら進捗（%）。その間は「戻す」「開く」を出さない
+        extracted: 展開が終わった操作のリスト
+        """
         mode = {"submit": "提出", "receive": "受領"}.get(toggle, "処理")
         summary = summarize_ops(base, ops)
         lines = [f"✔ {len(ops)}件 {mode}" if ops else "処理なし"]
@@ -261,6 +274,10 @@ class DropZone(QWidget):
                 lines.append("＋ " + summary[1][0])
             elif len(summary) > 2:
                 lines.append(f"ほか{len(summary) - 1}フォルダ")
+        if extracting is not None:
+            lines.append(f"📦 zip 展開中… {extracting}%")
+        elif extracted:
+            lines.append(f"📦 zip {len(extracted)}件 展開")
         if skipped:
             lines.append(f"⚠ {len(skipped)}件 未処理")
         self.label.setText("\n".join(lines))
@@ -273,9 +290,14 @@ class DropZone(QWidget):
             tips.append("メイン画面の「ロック中」ボタンから再試行できます")
         self.label.setToolTip("\n".join(tips))
 
+        if extracting is not None:  # 展開が終わるまでは戻せない・表示を消さない
+            self._clear_undo()
+            self._reset_timer.stop()
+            return
         if ops:
             self._undo_batch = ops[0].get("batch")
-            self._open_target = open_target(ops)
+            # 展開したときは展開先フォルダを開く（中身をすぐ確認できるように）
+            self._open_target = extracted[0]["dst"] if extracted else open_target(ops)
             self.btn_undo.show()
             self.btn_open.setVisible(bool(self._open_target))
         self._reset_timer.start(RESULT_MS if ops or skipped else NOTICE_MS)
@@ -348,6 +370,9 @@ class DropZone(QWidget):
                     self.main_window.switch_site(path))
                 sub.addAction(act)
             menu.addSeparator()
+        act_pkg = QAction("提出パッケージ作成…", self)
+        act_pkg.triggered.connect(lambda: self.main_window.open_submit_package())
+        menu.addAction(act_pkg)
         act_show = QAction("メインウィンドウを表示", self)
         act_show.triggered.connect(self._show_main)
         menu.addAction(act_show)

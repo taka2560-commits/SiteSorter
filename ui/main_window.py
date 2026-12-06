@@ -6,7 +6,7 @@ import subprocess
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
-    QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QCheckBox, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -17,7 +17,8 @@ from core.history import History
 from core.organizer import (_size_or_zero, archive_files, create_site,
                             ensure_structure, ingest_drop, preflight,
                             scan_inbox, send_to_inbox)
-from core.worker import CapacityWorker, SortWorker
+from core.unzip import received_zips
+from core.worker import CapacityWorker, ExtractWorker, SortWorker
 from ui import dialogs, theme
 from ui.archive_dialog import ArchiveDialog
 from ui.retry_dialog import RetryDialog
@@ -91,6 +92,7 @@ class MainWindow(QMainWindow):
         self.history = History(HISTORY_PATH)
         self.worker = None
         self.cap_worker = None
+        self.extract_workers = []  # 受領 zip の展開中ワーカー
         self.zone = None
         self.retry_items = []
         self._archive_checked_paths: set = set()
@@ -173,6 +175,11 @@ class MainWindow(QMainWindow):
         _icon(btn_old, "fa5s.box-open", COLORS["sec_text"])
         btn_old.clicked.connect(self._detect_old)
         rowA.addWidget(btn_old)
+        btn_pkg = QPushButton("提出パッケージ作成")
+        _icon(btn_pkg, "fa5s.file-archive", COLORS["sec_text"])
+        btn_pkg.setToolTip("図面を選んで 11_図面_提出済 に日付付きフォルダ・提出一覧（CSV）・zip を作ります")
+        btn_pkg.clicked.connect(self.open_submit_package)
+        rowA.addWidget(btn_pkg)
         self.btn_retry = QPushButton("ロック中: 0")
         _icon(self.btn_retry, "fa5s.lock", COLORS["sec_text"])
         self.btn_retry.setEnabled(False)
@@ -257,7 +264,8 @@ class MainWindow(QMainWindow):
 
     def _refresh_history_list(self):
         self.hist_list.clear()
-        kinds = {"move": "移動", "copy": "コピー", "copy_dual": "同時コピー"}
+        kinds = {"move": "移動", "copy": "コピー", "copy_dual": "同時コピー",
+                 "extract": "zip展開", "create": "作成"}
         for op in reversed(self.history.recent()):
             t = str(op.get("time", ""))[5:16].replace("T", " ")
             name = os.path.basename(str(op.get("src", "")))
@@ -315,6 +323,11 @@ class MainWindow(QMainWindow):
             rowS.addWidget(b)
         rowS.addStretch()
         layout.addLayout(rowS)
+
+        self.chk_extract = QCheckBox("12_社外受領データ に入れた zip を自動で展開する（原本の zip は残します）")
+        self.chk_extract.setChecked(bool(self.settings.get("auto_extract_zip", True)))
+        self.chk_extract.toggled.connect(self._save_auto_extract)
+        layout.addWidget(self.chk_extract)
 
         layout.addWidget(QLabel("新規現場の雛形ファイル（テンプレート）:"))
         self.tpl_table = QTableWidget(0, 2)
@@ -399,6 +412,64 @@ class MainWindow(QMainWindow):
                     self.log(f"[注意] 新しいフォルダを作れませんでした: {e}")
             self.log("仕分けルールを更新しました (rules.json)")
             self.refresh_inbox()
+
+    def _save_auto_extract(self, on: bool):
+        self.settings["auto_extract_zip"] = bool(on)
+        save_settings(self.settings)
+
+    # ---------- 受領 zip の自動展開 ----------
+    def extract_received(self, base: str, ops: list, on_done=None, on_progress=None) -> bool:
+        """受領フォルダへ入った zip を別スレッドで展開する。展開を始めたら True。
+
+        展開の操作は元の処理と同じバッチで履歴に記録する（「元に戻す」で展開も取り消す）。
+        """
+        if not self.settings.get("auto_extract_zip", True):
+            return False
+        targets = received_zips(base, ops)
+        if not targets:
+            return False
+        w = ExtractWorker(base, targets)
+        w.log.connect(self.log)
+        if on_progress:
+            w.progress.connect(on_progress)
+
+        def finished(ext_ops, w=w):
+            self.history.record(ext_ops)
+            if ext_ops:
+                self.log(f"--- zip 展開完了: {len(ext_ops)}件 ---")
+            if on_done:
+                on_done(ext_ops)
+            if self.stack.currentIndex() == 1:
+                self._refresh_history_list()
+        w.finished_ops.connect(finished)
+        w.finished.connect(lambda w=w: self._extract_worker_done(w))
+        self.extract_workers.append(w)
+        w.start()
+        self._update_buttons()
+        return True
+
+    def _extract_worker_done(self, w):
+        w.wait()  # スレッドが完全に終わってから手放す
+        if w in self.extract_workers:
+            self.extract_workers.remove(w)
+        self._update_buttons()
+
+    def is_extracting(self) -> bool:
+        return any(w.isRunning() for w in self.extract_workers)
+
+    # ---------- 提出パッケージ ----------
+    def open_submit_package(self, files=None):
+        base = self.settings.get("site_folder")
+        if not base or not os.path.isdir(base):
+            QMessageBox.warning(self, "SiteSorter", "現場フォルダを指定してください。")
+            return
+        from ui.submit_dialog import SubmitDialog
+        dlg = SubmitDialog(self, base, files or [])
+        if dlg.exec() and dlg.ops:
+            self.history.record(dlg.ops)
+            if self.stack.currentIndex() == 1:
+                self._refresh_history_list()
+            self._update_buttons()
 
     def _install_sendto(self):
         from config import resource_path
@@ -578,6 +649,7 @@ class MainWindow(QMainWindow):
             ops = ingest_drop(base, paths, toggle=toggle,
                               log_cb=self.log, resolver=resolver, skipped=sk)
             self.history.record(ops)
+            self.extract_received(base, ops)
             done_paths |= {p for p in paths}
             still += sk
         sel_paths = {it["path"] for it in sel}
@@ -660,7 +732,8 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def _update_buttons(self):
-        running = self.worker is not None and self.worker.isRunning()
+        running = ((self.worker is not None and self.worker.isRunning())
+                   or self.is_extracting())
         has_folder = bool(self.settings.get("site_folder"))
         self.btn_run.setEnabled(has_folder and not running)
         can = self.history.can_undo() and not running
@@ -715,6 +788,9 @@ class MainWindow(QMainWindow):
         self.log(f"--- 処理完了: {len(ops)}操作 ---")
         self.refresh_inbox()
         self._recalc_capacity()
+        base = self.settings.get("site_folder")
+        if base:
+            self.extract_received(base, ops)
 
     def _undo(self):
         self.after_undo(self.history.undo_last(log_cb=self.log))
@@ -732,6 +808,8 @@ class MainWindow(QMainWindow):
             self.worker.wait()
         if self.cap_worker is not None and self.cap_worker.isRunning():
             self.cap_worker.wait()
+        for w in list(self.extract_workers):  # 展開途中で止めると中途半端なフォルダが残る
+            w.wait()
 
     def closeEvent(self, e):
         e.ignore()

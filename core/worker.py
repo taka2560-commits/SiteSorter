@@ -48,3 +48,30 @@ class CapacityWorker(QThread):
     def run(self):
         from core.capacity import calc
         self.done.emit(self.base, calc(self.base))
+
+
+class ExtractWorker(QThread):
+    """受領 zip の展開ワーカー（大きな zip でも画面を止めない）"""
+    progress = Signal(int, str)   # (0-100, zip 名)
+    log = Signal(str)
+    finished_ops = Signal(list)   # 展開の操作リスト（Undo用）
+
+    def __init__(self, base: str, targets: list, parent=None):
+        super().__init__(parent)
+        self.base = base
+        self.targets = targets    # [(zip のパス, batch), ...]
+
+    def run(self):
+        from core.unzip import extract_zip
+        ops = []
+        try:
+            for zip_path, batch in self.targets:
+                op = extract_zip(
+                    self.base, zip_path, batch, log_cb=self.log.emit,
+                    progress_cb=lambda d, t, n: self.progress.emit(int(d * 100 / t), n))
+                if op:
+                    ops.append(op)
+        except Exception as e:  # 完了通知は必ず出す
+            self.log.emit("[エラー] zip の展開を中断しました: %s" % e)
+        self.finished_ops.emit(ops)
+

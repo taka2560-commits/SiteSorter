@@ -257,6 +257,114 @@ check("隠していたドロップゾーンを一時的に表示して結果を�
 z8._reset_label()
 check("表示が戻ると元どおり隠れる", not z8.isVisible())
 
+print("[14] 受領 zip の自動展開（ドロップゾーン）")
+import zipfile
+def make_zip(path, entries):
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries:
+            zf.writestr(name, data)
+    return path
+site14 = tempfile.mkdtemp(prefix="ui_uz_")
+mw14 = MainWindow({"site_folder": site14, "auto_extract_zip": True})
+z14 = DropZone(mw14.settings, mw14); z14.show(); wait(50)
+zip14 = make_zip(os.path.join(tempfile.mkdtemp(), "受領データ.zip"),
+                 [("図面/平面図.dwg", b"a" * 1000), ("座標.sim", b"b")])
+progress_seen = []
+real_show = z14._show_result
+undo_while_extracting = []
+def _spy(*a, **k):
+    r = real_show(*a, **k)
+    if k.get("extracting") is not None:
+        progress_seen.append(k["extracting"])
+        undo_while_extracting.append(z14.btn_undo.isVisibleTo(z14) or z14._undo_batch is not None)
+    return r
+z14._show_result = _spy
+drop(z14, [zip14], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+t0 = time.time()
+while (mw14.is_extracting() or "展開中" in z14.label.text() or not progress_seen) and time.time() - t0 < 20:
+    wait(50)
+wait(100)
+recv14 = os.path.join(site14, rules.RECEIVE_DIR)
+day14 = os.listdir(recv14)[0]
+root14 = os.path.join(recv14, day14, "受領データ")
+check("展開中は進捗を表示し、その間は「戻す」を出さない（Ctrl+Z も無効）",
+      0 in progress_seen and not any(undo_while_extracting))
+check("原本の zip を残したまま、同じ場所に展開する",
+      os.path.exists(os.path.join(recv14, day14, "受領データ.zip"))
+      and os.path.exists(os.path.join(root14, "図面", "平面図.dwg")))
+check("結果に展開件数を表示し、「開く」は展開先を開く",
+      "zip 1件 展開" in z14.label.text() and z14._open_target == root14
+      and z14.btn_undo.isVisibleTo(z14))
+check("展開も同じバッチで履歴に記録",
+      [o["op"] for o in mw14.history.recent()[-2:]] == ["move", "extract"]
+      and len({o["batch"] for o in mw14.history.recent()[-2:]}) == 1)
+z14.btn_undo.click(); wait(100)
+check("「戻す」で展開したファイルも消え、zip は元の場所へ",
+      os.path.exists(zip14) and not os.path.exists(root14))
+
+print("[15] 設定で自動展開を止められる")
+mw14.chk_extract.setChecked(False)
+check("設定に保存される", mw14.settings["auto_extract_zip"] is False)
+drop(z14, [zip14], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+wait(1000)
+check("展開しない（zip だけ受領フォルダへ）",
+      not mw14.is_extracting() and "展開" not in z14.label.text()
+      and not os.path.exists(root14))
+mw14.chk_extract.setChecked(True)
+
+print("[16] Inbox の一括仕分けで受領フォルダに入った zip も展開する")
+zip16 = make_zip(os.path.join(site14, rules.INBOX, "支給_配置図.zip"), [("配置図.pdf", b"p")])
+mw14._on_finished([{"op": "move", "src": "x", "batch": "b16",
+                    "dst": shutil.move(zip16, os.path.join(recv14, day14, "支給_配置図.zip"))}])
+t0 = time.time()
+while mw14.is_extracting() and time.time() - t0 < 20:
+    wait(50)
+wait(100)
+check("一括仕分け後に展開される",
+      os.path.exists(os.path.join(recv14, day14, "支給_配置図", "配置図.pdf")))
+check("展開中は一括仕分け・元に戻すボタンを止め、終わったら戻す", mw14.btn_run.isEnabled())
+
+print("[17] 提出パッケージ作成ダイアログ")
+from ui.submit_dialog import SubmitDialog
+f17a = put(os.path.join(site14, rules.WORK_DIR), "平面図.dwg")
+f17b = put(tempfile.mkdtemp(), "仕様書.pdf")
+dlg = SubmitDialog(mw14, site14, [f17a])
+dlg.add_files([f17b, f17a, os.path.dirname(f17b)])
+check("ファイルを追加（重複・フォルダは入れない）", dlg.files == [f17a, f17b] and dlg.list.count() == 2)
+dlg.ed_subject.setText("第1回提出")
+check("作成する名前を表示", dlg.name_label.text().endswith("_提出_第1回提出"))
+real_q = QMessageBox.question
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)  # 「場所を開きますか」→ いいえ
+try:
+    dlg._create()
+finally:
+    QMessageBox.question = real_q
+folder17, zip17 = dlg.result_paths
+check("作成できる（フォルダ・一覧・zip）",
+      os.path.isdir(folder17) and os.path.exists(os.path.join(folder17, "提出一覧.csv"))
+      and zip17 and os.path.exists(zip17) and len(dlg.ops) == 5)
+check("ログに出る", "[提出パッケージ]" in mw14.log_view.toPlainText())
+real_exec = SubmitDialog.exec
+def _auto_exec(self):
+    self.add_files([f17b]); self.ed_subject.setText("第2回")
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+    try:
+        self._create()
+    finally:
+        QMessageBox.question = real_q
+    return 1
+SubmitDialog.exec = _auto_exec
+try:
+    n_before = len(mw14.history.recent())
+    mw14.open_submit_package()
+finally:
+    SubmitDialog.exec = real_exec
+check("メイン画面から作ると履歴に記録され、元に戻せる",
+      len(mw14.history.recent()) == n_before + 4)
+mw14._undo()
+check("元に戻すとパッケージが消える",
+      not any("第2回" in n for n in os.listdir(os.path.join(site14, rules.SUBMIT_DIR))))
+
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")
 sys.exit(1 if ng else 0)
