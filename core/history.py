@@ -46,6 +46,24 @@ class History:
             self.ops = (self.ops + list(ops))[-MAX_OPS:]
             self._save()
 
+    def attach(self, ops: list) -> None:
+        """後から完了した操作（zip の展開など）を、同じバッチの直後に記録する。
+
+        途中に別の処理が記録されていても、1回の処理の操作が離れ離れにならないようにする
+        （「直前の処理を元に戻す」で展開だけ・移動だけが戻るのを防ぐ）。
+        """
+        if not ops:
+            return
+        for op in ops:
+            idx = max((i for i, o in enumerate(self.ops) if o.get("batch") == op.get("batch")),
+                      default=None)
+            if idx is None:
+                self.ops.append(op)
+            else:
+                self.ops.insert(idx + 1, op)
+        self.ops = self.ops[-MAX_OPS:]
+        self._save()
+
     # ---------- 参照 ----------
     def can_undo(self) -> bool:
         return bool(self.ops)
@@ -87,18 +105,20 @@ class History:
                 if os.path.isdir(p):
                     try:
                         os.rmdir(p)  # 空のときだけ（中身を足していたら残す）
+                        msg = f"[Undo] 作成したフォルダを削除: {os.path.basename(p)}"
                     except OSError:
-                        if log_cb:
-                            log_cb(f"[Undo] {os.path.basename(p)}: 中にファイルがあるため残しました")
-                elif os.path.exists(p):
-                    _remove_file(p)
+                        msg = f"[Undo] {os.path.basename(p)}: 中にファイルがあるためフォルダは残しました"
+                else:
+                    if os.path.exists(p):
+                        _remove_file(p)
+                    msg = f"[Undo] 作成したファイルを削除: {os.path.basename(p)}"
                 if log_cb:
-                    log_cb(f"[Undo] 作成した物を削除: {os.path.basename(p)}")
+                    log_cb(msg)
             else:
                 return self.GONE
             return self.OK
-        except (OSError, IOError) as e:
-            if kind == "move" and not os.path.exists(op["dst"]):
+        except Exception as e:  # 想定外の例外でも、取り出した操作を失わず履歴に戻す
+            if kind == "move" and not os.path.exists(op.get("dst") or ""):
                 # 移動先から消えている（削除・移動済み）→ 何度試しても戻せない
                 if log_cb:
                     log_cb(f"[Undo不可] {os.path.basename(str(op.get('dst')))}: "

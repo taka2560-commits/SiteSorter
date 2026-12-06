@@ -251,19 +251,21 @@ class DropZone(QWidget):
         self.setStyleSheet(self._idle)
         gen = self._gen
         show = lambda **kw: gen == self._gen and self._show_result(base, ops, sk, toggle, **kw)
-        extracting = self.main_window.extract_received(
+        n_zip = self.main_window.extract_received(
             base, ops,
-            on_done=lambda ext: show(extracted=ext),
+            on_done=lambda ext: show(extracted=ext, extract_failed=n_zip - len(ext)),
             on_progress=lambda v, _name: show(extracting=v))
+        extracting = bool(n_zip)
         self._show_result(base, ops, sk, toggle, extracting=0 if extracting else None)
         self.main_window.refresh_inbox()
 
     def _show_result(self, base: str, ops: list, skipped: list, toggle,
-                     extracting=None, extracted=None):
+                     extracting=None, extracted=None, extract_failed=0):
         """どこへ仕分けたか・未処理の有無を、ドロップした場所に表示する。
 
         extracting: 受領 zip を展開中なら進捗（%）。その間は「戻す」「開く」を出さない
         extracted: 展開が終わった操作のリスト
+        extract_failed: 展開できなかった zip の数（パスワード付き・壊れている等。理由はログ）
         """
         mode = {"submit": "提出", "receive": "受領"}.get(toggle, "処理")
         summary = summarize_ops(base, ops)
@@ -278,6 +280,8 @@ class DropZone(QWidget):
             lines.append(f"📦 zip 展開中… {extracting}%")
         elif extracted:
             lines.append(f"📦 zip {len(extracted)}件 展開")
+        if extract_failed:
+            lines.append(f"⚠ zip {extract_failed}件 展開できず")
         if skipped:
             lines.append(f"⚠ {len(skipped)}件 未処理")
         self.label.setText("\n".join(lines))
@@ -288,6 +292,9 @@ class DropZone(QWidget):
             tips += [f"⚠ {os.path.basename(it['path'])}（{it['reason']}）"
                      for it in skipped]
             tips.append("メイン画面の「ロック中」ボタンから再試行できます")
+        if extract_failed:
+            tips += ["", "⚠ 展開できなかった zip があります（理由はメイン画面のログ）",
+                     "原本の zip は 12_社外受領データ に入っています"]
         self.label.setToolTip("\n".join(tips))
 
         if extracting is not None:  # 展開が終わるまでは戻せない・表示を消さない

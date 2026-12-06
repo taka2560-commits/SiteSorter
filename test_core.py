@@ -713,9 +713,9 @@ rules._apply({"folders": {"10_図面_作業用": [".dwg"]}, "keywords": {},
               "learned": [{"keyword": "", "ext": ".zip", "folder": rules.OTHERS},
                           {"keyword": "x", "ext": "zip", "folder": rules.INBOX},
                           {"keyword": "y", "ext": "zip", "folder": "../外"},
-                          {"keyword": "z", "ext": "zip", "folder": rules.OTHERS}, "壊れた行"]})
+                          {"keyword": "zz", "ext": "zip", "folder": rules.OTHERS}, "壊れた行"]})
 check("不正な学習ルール（空の語・Inbox・現場外・壊れた行）は読み込まない",
-      rules.LEARNED == [{"keyword": "z", "ext": ".zip", "folder": rules.OTHERS}])
+      rules.LEARNED == [{"keyword": "zz", "ext": ".zip", "folder": rules.OTHERS}])
 _restore37()
 base37 = tempfile.mkdtemp(prefix="v2ln_")
 rules.learn("支給", ".zip", rules.RECEIVE_DIR)
@@ -904,6 +904,88 @@ check("件名が空なら提出先を名前に使う",
       sb.package_name("", "A社", "2026-01-02") == "2026-01-02_提出_A社"
       and sb.package_name("", "", "2026-01-02") == "2026-01-02_提出")
 shutil.rmtree(base39)
+
+print("[40] 総点検: zip 展開・提出パッケージ・学習・履歴の不具合修正")
+base40 = tempfile.mkdtemp(prefix="v2bc_")
+ensure_structure(base40)
+recv40 = os.path.join(base40, rules.RECEIVE_DIR, "2026-12-06_受領")
+os.makedirs(recv40)
+z40 = make_zip(os.path.join(recv40, "大きい.zip"), [("a.las", b"x"), ("b.las", b"y")])
+real_zopen = zipfile.ZipFile.open
+def _deflate64(self, name, mode="r", *a, **k):
+    if mode == "r":
+        raise NotImplementedError("That compression method is not supported")
+    return real_zopen(self, name, mode, *a, **k)
+zipfile.ZipFile.open = _deflate64
+logs40 = []
+try:
+    r40 = uz.extract_zip(base40, z40, log_cb=logs40.append)
+finally:
+    zipfile.ZipFile.open = real_zopen
+check("未対応の圧縮形式（Deflate64 等）: 途中の展開先を残さず、理由をログに出す",
+      r40 is None and not os.path.exists(os.path.join(recv40, "大きい"))
+      and any("エクスプローラで展開" in l for l in logs40))
+
+ext40 = uz.extract_zip(base40, z40)
+open(z40, "wb").write(b"broken now")
+h40 = History(os.path.join(base40, "h.json"))
+h40.record([ext40])
+logs40.clear()
+check("元に戻す: zip が壊れていても止まらず、展開先は残す",
+      h40.undo_last(log_cb=logs40.append) == 1 and os.path.isdir(ext40["dst"])
+      and h40.recent() == [] and any("読めない" in l for l in logs40))
+
+h40b = History(os.path.join(base40, "h2.json"))
+h40b.record([{"op": "move", "src": "a1", "dst": "b1", "batch": "A"}])
+h40b.record([{"op": "move", "src": "a2", "dst": "b2", "batch": "B"}])
+h40b.attach([{"op": "extract", "src": "b1", "dst": "x", "batch": "A"}])
+check("後から終わった展開は同じバッチの直後に記録（バッチが離れない）",
+      [o["batch"] for o in h40b.recent()] == ["A", "A", "B"])
+h40b.attach([{"op": "extract", "src": "z", "dst": "y", "batch": "C"}])
+check("同じバッチが無ければ末尾に記録", h40b.recent()[-1]["batch"] == "C")
+
+real_undo_extract = uz.undo_extract
+def _boom(op, log_cb=None):
+    raise ValueError("想定外（テスト）")
+uz.undo_extract = _boom
+try:
+    h40c = History(os.path.join(base40, "h3.json"))
+    h40c.record([{"op": "extract", "src": z40, "dst": ext40["dst"], "batch": "E"}])
+    n40 = h40c.undo_last()
+    survived40 = True
+except Exception:
+    survived40 = False
+finally:
+    uz.undo_extract = real_undo_extract
+check("元に戻す中の想定外のエラーでも履歴を失わない（再試行できる）",
+      survived40 and n40 == 0 and len(h40c.recent()) == 1)
+
+base40p = tempfile.mkdtemp(prefix="v2pz_")
+ensure_structure(base40p)
+f40 = put(tempfile.mkdtemp(), "図面.dwg")
+real_zwrite = zipfile.ZipFile.write
+def _zip_fails(self, *a, **k):
+    raise OSError(28, "空き容量不足（テスト）")
+zipfile.ZipFile.write = _zip_fails
+try:
+    sb.create_package(base40p, [f40], subject="容量不足")
+except OSError:
+    pass
+finally:
+    zipfile.ZipFile.write = real_zwrite
+check("提出パッケージ: zip の作成に失敗したら書きかけの zip もフォルダも残さない",
+      os.listdir(os.path.join(base40p, rules.SUBMIT_DIR)) == [])
+
+saved40 = [dict(r) for r in rules.LEARNED]
+rules._apply({"folders": {k: sorted(v) for k, v in rules.FOLDERS.items()},
+              "keywords": rules.KEYWORDS,
+              "learned": [{"keyword": "図", "ext": ".pdf", "folder": rules.OTHERS},
+                          {"keyword": "図面", "ext": ".pdf", "folder": rules.OTHERS}]})
+check("学習ルール: 1文字のキーワードは使わない（多くのファイルに一致してしまう）",
+      [r["keyword"] for r in rules.LEARNED] == ["図面"])
+rules._apply({"folders": {k: sorted(v) for k, v in rules.FOLDERS.items()},
+              "keywords": rules.KEYWORDS, "learned": saved40})
+shutil.rmtree(base40); shutil.rmtree(base40p)
 
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)

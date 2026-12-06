@@ -365,6 +365,37 @@ mw14._undo()
 check("元に戻すとパッケージが消える",
       not any("第2回" in n for n in os.listdir(os.path.join(site14, rules.SUBMIT_DIR))))
 
+print("[18] 総点検: 展開できなかった zip をドロップゾーンで知らせる・学習の最短文字数・進捗の間引き")
+zpw = make_zip(os.path.join(tempfile.mkdtemp(), "パスワード付き.zip"), [("秘密.dwg", b"x")])
+raw = bytearray(open(zpw, "rb").read())
+for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+    i = raw.find(sig); raw[i + off] |= 0x1
+open(zpw, "wb").write(bytes(raw))
+drop(z14, [zpw], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+t0 = time.time()
+while (mw14.is_extracting() or "展開中" in z14.label.text()) and time.time() - t0 < 20:
+    wait(50)
+wait(1000)
+check("展開できなかった zip を表示し、理由はログ",
+      "展開できず" in z14.label.text() and "パスワード付き" in mw14.log_view.toPlainText()
+      and z14.btn_undo.isVisibleTo(z14))
+z14._reset_label()
+dlg18 = dialogs.LearnDialog(mw14, "図.pdf", rules.OTHERS)
+ok_btn = [b for b in dlg18.findChildren(type(z14.btn_undo)) if b.text() == "覚える"][0]
+dlg18.edit.setText("図")
+one_char_disabled = not ok_btn.isEnabled()
+dlg18.edit.setText("図面")
+check("学習: 1文字では「覚える」を押せない", one_char_disabled and ok_btn.isEnabled())
+from core.worker import ExtractWorker
+many = make_zip(os.path.join(site14, rules.RECEIVE_DIR, "多数.zip"),
+                [(f"f{i:04d}.txt", b"x") for i in range(1500)])
+w18 = ExtractWorker(site14, [(many, "b18")])
+emitted = []
+w18.progress.connect(lambda v, n: emitted.append(v))
+w18.run()  # スレッドを起こさず同期実行
+check("進捗の通知は % が変わったときだけ（1500ファイルでも最大101回）",
+      0 < len(emitted) <= 101 and emitted[-1] == 100)
+
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")
 sys.exit(1 if ng else 0)

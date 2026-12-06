@@ -64,11 +64,18 @@ class ExtractWorker(QThread):
     def run(self):
         from core.unzip import extract_zip
         ops = []
+        last = [-1]
+
+        def on_progress(done, total, name):  # 小さいファイルが大量でも画面の更新を増やしすぎない
+            pct = min(100, int(done * 100 / total))
+            if pct != last[0]:
+                last[0] = pct
+                self.progress.emit(pct, name)
         try:
             for zip_path, batch in self.targets:
-                op = extract_zip(
-                    self.base, zip_path, batch, log_cb=self.log.emit,
-                    progress_cb=lambda d, t, n: self.progress.emit(int(d * 100 / t), n))
+                last[0] = -1
+                op = extract_zip(self.base, zip_path, batch, log_cb=self.log.emit,
+                                 progress_cb=on_progress)
                 if op:
                     ops.append(op)
         except Exception as e:  # 完了通知は必ず出す

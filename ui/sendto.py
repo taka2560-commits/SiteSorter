@@ -99,6 +99,8 @@ class SendToServer(QObject):
             self._buffers[sock] = bytearray()
             sock.readyRead.connect(lambda s=sock: self._read(s))
             sock.disconnected.connect(lambda s=sock: self._done(s))
+            if sock.state() == QLocalSocket.UnconnectedState:
+                self._done(sock)  # 送り手がもう切断していた（切断の通知を受け損ねないように）
 
     def _read(self, sock):
         buf = self._buffers.get(sock)

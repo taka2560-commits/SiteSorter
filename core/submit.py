@@ -86,14 +86,15 @@ def create_package(base, files, to="", subject="", note="", make_zip=True, log_c
                          "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                          "from": origin})
         list_path = os.path.join(folder, LIST_NAME)
-        write_list(list_path, rows, day, to, subject, note)
+        # 書く前に記録する（途中で失敗しても書きかけのファイルを後片付けで消せるように）
         ops.append({"op": "create", "dst": list_path, "time": _now(), "batch": batch})
+        write_list(list_path, rows, day, to, subject, note)
         if make_zip:
             zip_path = unique_path(folder + ".zip")
+            ops.append({"op": "create", "dst": zip_path, "time": _now(), "batch": batch})
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for name in sorted(os.listdir(folder)):
                     zf.write(os.path.join(folder, name), name)  # 日本語名は UTF-8 で格納
-            ops.append({"op": "create", "dst": zip_path, "time": _now(), "batch": batch})
     except BaseException:
         undo_created(ops)
         raise

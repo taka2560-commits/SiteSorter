@@ -174,6 +174,8 @@ class RuleEditor(QDialog):
         for r, kw, ext, folder in _rows(self.learn_table):
             if not kw or not folder:
                 return self._err(f"学習ルールタブ {r + 1}行目: キーワードと移動先フォルダを入れてください。")
+            if len(kw) < rules.LEARN_MIN_LEN:
+                return self._err(f"学習ルールタブ {r + 1}行目: キーワードは{rules.LEARN_MIN_LEN}文字以上にしてください。")
             if not rules.valid_folder_name(folder) or folder in rules._NOT_LEARNABLE:
                 return self._err(f"学習ルールの移動先「{folder}」は指定できません。")
             learned.append({"keyword": kw, "ext": ext, "folder": folder})

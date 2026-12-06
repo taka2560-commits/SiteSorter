@@ -268,7 +268,7 @@ class MainWindow(QMainWindow):
                  "extract": "zip展開", "create": "作成"}
         for op in reversed(self.history.recent()):
             t = str(op.get("time", ""))[5:16].replace("T", " ")
-            name = os.path.basename(str(op.get("src", "")))
+            name = os.path.basename(str(op.get("src") or op.get("dst", "")))
             dst = str(op.get("dst", ""))
             tail = os.path.join(os.path.basename(os.path.dirname(dst)),
                                 os.path.basename(dst))
@@ -418,23 +418,23 @@ class MainWindow(QMainWindow):
         save_settings(self.settings)
 
     # ---------- 受領 zip の自動展開 ----------
-    def extract_received(self, base: str, ops: list, on_done=None, on_progress=None) -> bool:
-        """受領フォルダへ入った zip を別スレッドで展開する。展開を始めたら True。
+    def extract_received(self, base: str, ops: list, on_done=None, on_progress=None) -> int:
+        """受領フォルダへ入った zip を別スレッドで展開する。展開を始めた zip の数を返す（0=なし）。
 
         展開の操作は元の処理と同じバッチで履歴に記録する（「元に戻す」で展開も取り消す）。
         """
         if not self.settings.get("auto_extract_zip", True):
-            return False
+            return 0
         targets = received_zips(base, ops)
         if not targets:
-            return False
+            return 0
         w = ExtractWorker(base, targets)
         w.log.connect(self.log)
         if on_progress:
             w.progress.connect(on_progress)
 
         def finished(ext_ops, w=w):
-            self.history.record(ext_ops)
+            self.history.attach(ext_ops)  # 元の移動と同じバッチの直後に記録
             if ext_ops:
                 self.log(f"--- zip 展開完了: {len(ext_ops)}件 ---")
             if on_done:
@@ -446,7 +446,7 @@ class MainWindow(QMainWindow):
         self.extract_workers.append(w)
         w.start()
         self._update_buttons()
-        return True
+        return len(targets)
 
     def _extract_worker_done(self, w):
         w.wait()  # スレッドが完全に終わってから手放す
@@ -788,7 +788,8 @@ class MainWindow(QMainWindow):
         self.log(f"--- 処理完了: {len(ops)}操作 ---")
         self.refresh_inbox()
         self._recalc_capacity()
-        base = self.settings.get("site_folder")
+        # 仕分けた現場（途中で現場を切り替えていても、仕分けを実行した現場）で展開する
+        base = self.worker.base if self.worker is not None else self.settings.get("site_folder")
         if base:
             self.extract_received(base, ops)
 

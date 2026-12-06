@@ -50,6 +50,7 @@ PROJECT_EXTS = []
 LEARNED = []
 # 学習ルールの移動先にできないフォルダ（Inbox・聖域・アーカイブ）
 _NOT_LEARNABLE = {INBOX, SUBMIT_DIR, ARCHIVE}
+LEARN_MIN_LEN = 2  # 学習ルールのキーワードの最短文字数（1文字だと多くのファイルに一致する）
 RULES = {}  # v1互換エイリアス（= FOLDERS）
 
 
@@ -82,7 +83,7 @@ def _norm_learned(items) -> list:
         ext = str(r.get("ext", "") or "").lower().strip()
         if ext and not ext.startswith("."):
             ext = "." + ext
-        if (not kw or not valid_folder_name(folder) or folder in _NOT_LEARNABLE
+        if (len(kw) < LEARN_MIN_LEN or not valid_folder_name(folder) or folder in _NOT_LEARNABLE
                 or (kw.lower(), ext) in seen):
             continue
         seen.add((kw.lower(), ext))

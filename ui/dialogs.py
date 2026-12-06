@@ -89,7 +89,9 @@ class LearnDialog(QDialog):
         row.addWidget(b_ok)
         row.addWidget(b_no)
         lay.addLayout(row)
-        self.edit.textChanged.connect(lambda t: b_ok.setEnabled(bool(t.strip())))
+        # 1文字だと多くのファイルに一致してしまうため2文字以上
+        self.edit.textChanged.connect(lambda t: b_ok.setEnabled(len(t.strip()) >= rules.LEARN_MIN_LEN))
+        b_ok.setEnabled(len(self.keyword()) >= rules.LEARN_MIN_LEN)
 
     def keyword(self) -> str:
         return self.edit.text().strip()
@@ -98,7 +100,8 @@ class LearnDialog(QDialog):
 def offer_learn(parent, name: str, folder: str):
     """学習するキーワードを返す（「今回だけ」なら None）"""
     dlg = LearnDialog(parent, name, folder)
-    return dlg.keyword() if dlg.exec() and dlg.keyword() else None
+    ok = dlg.exec() and len(dlg.keyword()) >= rules.LEARN_MIN_LEN
+    return dlg.keyword() if ok else None
 
 
 def _maybe_learn(parent, name: str, folder: str) -> None:

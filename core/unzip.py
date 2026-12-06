@@ -147,9 +147,11 @@ def extract_zip(base, zip_path, batch=None, log_cb=None, progress_cb=None):
                     os.utime(target, (t, t))
                 except (OverflowError, ValueError, OSError):
                     pass
-        except (OSError, zipfile.BadZipFile, RuntimeError, EOFError) as e:
+        except Exception as e:  # 圧縮形式が未対応（Deflate64 等）・壊れた中身・容量不足など
             shutil.rmtree(root, ignore_errors=True)  # 途中まで展開した分は残さない
-            log(f"[展開失敗] {name}: {e}（原本の zip はそのまま残しています）")
+            reason = ("この圧縮形式（Windows の大きな zip で使われる Deflate64 等）は展開できません。"
+                      "エクスプローラで展開してください" if isinstance(e, NotImplementedError) else e)
+            log(f"[展開失敗] {name}: {reason}（原本の zip はそのまま残しています）")
             return None
 
     log(f"[展開] {name} → {os.path.relpath(root, base)}")
@@ -170,7 +172,13 @@ def undo_extract(op: dict, log_cb=None) -> bool:
         if log_cb:
             log_cb(f"[Undo] {os.path.basename(root)}: 元の zip が無いため展開先フォルダは残しました")
         return True
-    with zipfile.ZipFile(zip_path) as zf:
+    try:
+        zf = zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError):
+        if log_cb:
+            log_cb(f"[Undo] {os.path.basename(root)}: 元の zip を読めないため展開先フォルダは残しました")
+        return True
+    with zf:
         dirs = set()
         for info in zf.infolist():
             parts = _clean_parts(member_name(info))
