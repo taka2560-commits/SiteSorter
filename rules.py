@@ -2,6 +2,7 @@
 """仕分けルール定義 v2（rules.json: 拡張子＋キーワード辞書。GUIから編集可能）"""
 import json
 import os
+import re
 
 from config import RULES_PATH as _CONFIG_RULES_PATH, write_json_atomic
 
@@ -44,6 +45,12 @@ DEFAULT = {
 FOLDERS = {}
 KEYWORDS = {}
 PROJECT_EXTS = []
+# 学習ルール: 確認画面での選択を覚えたもの [{"keyword", "ext", "folder"}, ...]
+# キーワード辞書より優先（確認になった＝辞書では決まらなかったファイル用）
+LEARNED = []
+# 学習ルールの移動先にできないフォルダ（Inbox・聖域・アーカイブ）
+_NOT_LEARNABLE = {INBOX, SUBMIT_DIR, ARCHIVE}
+LEARN_MIN_LEN = 2  # 学習ルールのキーワードの最短文字数（1文字だと多くのファイルに一致する）
 RULES = {}  # v1互換エイリアス（= FOLDERS）
 
 
@@ -66,8 +73,26 @@ def _norm_exts(exts):
     return out
 
 
+def _norm_learned(items) -> list:
+    out, seen = [], set()
+    for r in items if isinstance(items, list) else []:
+        if not isinstance(r, dict):
+            continue
+        kw = str(r.get("keyword", "")).strip()
+        folder = str(r.get("folder", "")).strip()
+        ext = str(r.get("ext", "") or "").lower().strip()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+        if (len(kw) < LEARN_MIN_LEN or not valid_folder_name(folder) or folder in _NOT_LEARNABLE
+                or (kw.lower(), ext) in seen):
+            continue
+        seen.add((kw.lower(), ext))
+        out.append({"keyword": kw, "ext": ext, "folder": folder})
+    return out
+
+
 def _apply(data: dict) -> None:
-    global FOLDERS, KEYWORDS, PROJECT_EXTS, RULES
+    global FOLDERS, KEYWORDS, PROJECT_EXTS, RULES, LEARNED
     FOLDERS = {str(f).strip(): _norm_exts(_as_list(x))
                for f, x in data.get("folders", {}).items() if valid_folder_name(f)}
     KEYWORDS = {str(f).strip(): [str(k) for k in _as_list(kws) if str(k).strip()]
@@ -75,6 +100,7 @@ def _apply(data: dict) -> None:
     PROJECT_EXTS = sorted(_norm_exts(data.get("project_exts", [])))
     if PROJECT_FOLDER in FOLDERS:
         FOLDERS[PROJECT_FOLDER] |= set(PROJECT_EXTS)
+    LEARNED = _norm_learned(data.get("learned", []))
     RULES = FOLDERS
 
 
@@ -160,7 +186,7 @@ def load_rules() -> None:
         _apply(json.loads(json.dumps(DEFAULT)))
 
 
-def save_rules(folders=None, keywords=None, project_exts=None) -> None:
+def save_rules(folders=None, keywords=None, project_exts=None, learned=None) -> None:
     data = {
         "folders": {f: sorted(x) for f, x in
                     (folders if folders is not None else FOLDERS).items()},
@@ -168,9 +194,51 @@ def save_rules(folders=None, keywords=None, project_exts=None) -> None:
                      (keywords if keywords is not None else KEYWORDS).items()},
         "project_exts": sorted(project_exts if project_exts is not None
                                else PROJECT_EXTS),
+        "learned": [dict(r) for r in (learned if learned is not None else LEARNED)],
     }
     _save_raw(data)
     _apply(data)
+
+
+_SEP_RE = re.compile(r"([\s_\-.・()（）\[\]【】]+)")
+_JUNK_RE = re.compile(r"^(?:\d+|[vV]\.?\d+|[rR][eE][vV]\.?\d+|第?\d+[回版稿]?)?$")
+
+
+def suggest_keyword(filename: str) -> str:
+    """学習ルール用のキーワード候補。ファイル名の前後にある日付・番号・版数を除く。
+
+    例: 「2026-12-01_納品データ_v2.zip」→「納品データ」。
+    途中の部分は区切りごとそのまま残す（ファイル名にそのまま含まれる語にするため）。
+    """
+    stem = os.path.splitext(os.path.basename(filename))[0]
+    parts = _SEP_RE.split(stem)  # [語, 区切り, 語, 区切り, ...]
+    words = parts[0::2]
+    lo, hi = 0, len(words)
+    while lo < hi and _JUNK_RE.match(words[lo]):
+        lo += 1
+    while hi > lo and _JUNK_RE.match(words[hi - 1]):
+        hi -= 1
+    if lo >= hi:
+        return stem
+    return "".join(parts[lo * 2:hi * 2 - 1]).strip()
+
+
+def learn(keyword: str, ext: str, folder: str) -> None:
+    """確認画面での選択を学習ルールとして保存（同じ語・拡張子があれば移動先を上書き）"""
+    kw = str(keyword).strip()
+    ext = str(ext or "").lower()
+    rest = [r for r in LEARNED if (r["keyword"].lower(), r["ext"]) != (kw.lower(), ext)]
+    save_rules(learned=rest + [{"keyword": kw, "ext": ext, "folder": folder}])
+
+
+def learned_folder(filename: str):
+    """学習ルールに一致する移動先（なければ None）。大文字小文字は区別しない"""
+    name = filename.lower()
+    ext = os.path.splitext(name)[1]
+    for r in LEARNED:
+        if r["keyword"].lower() in name and (not r["ext"] or r["ext"] == ext):
+            return r["folder"]
+    return None
 
 
 def photo_dir() -> str:
@@ -203,14 +271,18 @@ def all_dirs() -> list:
 
 
 def classify(filename: str) -> dict:
-    """仕分け判定（優先順位: ②キーワード → ③拡張子 → ④90_その他）
+    """仕分け判定（優先順位: 学習ルール → ②キーワード → ③拡張子 → ④90_その他）
 
     ①トグルは呼び出し側（ingest_drop）で処理。
+    学習ルールは確認画面（複数該当・zip）での選択を覚えたもので、最優先。
     13_図面_PDF（図面PDF）のキーワードはPDF限定で、③拡張子と同じ段で判定する
     （他フォルダのキーワード一致がDWG等のファイルに誤爆しないようにするため）。
     戻り値: {"folder": str} / {"multi": [候補,...]} / {"zip": True}
     """
     ext = os.path.splitext(filename)[1].lower()
+    learned = learned_folder(filename)
+    if learned:
+        return {"folder": learned}
     hits = [f for f in sorted(KEYWORDS)
             if f not in (SUBMIT_DIR, DRAWING_PDF_DIR)
             and any(kw in filename for kw in KEYWORDS[f])]

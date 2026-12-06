@@ -45,6 +45,7 @@ DEFAULTS = {
     "capacity_cache": {},        # {現場パス: {total, scan3d, time}}
     "templates": [],             # [{src, dst}] 新規現場の雛形配置
     "zip_recent": [],            # zip の最近の移動先（先頭が最新・最大3件）
+    "auto_extract_zip": True,    # 12_社外受領データ に入れた zip を自動で展開する
 }
 
 

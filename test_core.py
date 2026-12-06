@@ -684,6 +684,309 @@ check("雛形は現場内だけに置き、現場外の指定はスキップ",
       and os.path.exists(os.path.join(b36, "40_報告書・書類", "雛形.xlsx"))
       and any("雛形スキップ" in l for l in logs36))
 
+print("[37] 学習ルール（確認画面での選択を覚える）")
+check("キーワード候補: 日付・版数・番号を除く",
+      [rules.suggest_keyword(n) for n in
+       ("2026-12-01_納品データ_v2.zip", "A社_図面一式_20261201.zip", "見積書(2).pdf",
+        "第3回_打合せ資料.zip", "12345.zip")]
+      == ["納品データ", "A社_図面一式", "見積書", "打合せ資料", "12345"])
+saved37 = [dict(r) for r in rules.LEARNED]
+rules_snap37 = ({k: set(v) for k, v in rules.FOLDERS.items()},
+                {k: list(v) for k, v in rules.KEYWORDS.items()})
+def _restore37():
+    rules.save_rules(folders=rules_snap37[0], keywords=rules_snap37[1], learned=saved37)
+check("学習前: 座標報告書.pdf は複数該当（確認）", "multi" in rules.classify("座標報告書.pdf"))
+rules.learn("座標報告", ".pdf", "40_報告書・書類")
+check("学習後: キーワード辞書より優先して自動で決まる",
+      rules.classify("第2回_座標報告書.pdf") == {"folder": "40_報告書・書類"})
+check("拡張子が違えば適用しない", "multi" in rules.classify("座標報告書.xlsx"))
+rules.learn("納品", ".zip", rules.RECEIVE_DIR)
+check("zipも学習でき、大文字小文字を区別しない",
+      rules.classify("A社_NOUHIN_納品.ZIP") == {"folder": rules.RECEIVE_DIR})
+rules.learn("納品", ".zip", rules.OTHERS)
+check("同じ語・拡張子は上書き（重複しない）",
+      [r["folder"] for r in rules.LEARNED if r["keyword"] == "納品"] == [rules.OTHERS])
+rules.load_rules()
+check("rules.json に保存され、読み込み直しても残る",
+      rules.learned_folder("納品_最終.zip") == rules.OTHERS and len(rules.LEARNED) == 2)
+rules._apply({"folders": {"10_図面_作業用": [".dwg"]}, "keywords": {},
+              "learned": [{"keyword": "", "ext": ".zip", "folder": rules.OTHERS},
+                          {"keyword": "x", "ext": "zip", "folder": rules.INBOX},
+                          {"keyword": "y", "ext": "zip", "folder": "../外"},
+                          {"keyword": "zz", "ext": "zip", "folder": rules.OTHERS}, "壊れた行"]})
+check("不正な学習ルール（空の語・Inbox・現場外・壊れた行）は読み込まない",
+      rules.LEARNED == [{"keyword": "zz", "ext": ".zip", "folder": rules.OTHERS}])
+_restore37()
+base37 = tempfile.mkdtemp(prefix="v2ln_")
+rules.learn("支給", ".zip", rules.RECEIVE_DIR)
+z37 = put(tempfile.mkdtemp(), "支給データ_20261201.zip")
+asked = []
+ops37 = ingest_drop(base37, [z37], resolver=lambda k, n, c: asked.append(n))
+check("学習済みのzipはドロップで確認なしに仕分けられる",
+      not asked and len(ops37) == 1
+      and os.path.dirname(os.path.dirname(ops37[0]["dst"])) == os.path.join(base37, rules.RECEIVE_DIR))
+_restore37()
+check("後片付け: ルールが元に戻る", set(rules.FOLDERS) == set(rules_snap37[0]) and rules.LEARNED == saved37)
+shutil.rmtree(base37)
+
+print("[38] 受領 zip の自動展開")
+import csv
+import time as _time
+import zipfile
+import core.unzip as uz
+
+class _Cp932Info(zipfile.ZipInfo):
+    """Windows の zip と同じく、ファイル名を Shift_JIS（UTF-8 フラグ無し）で書く"""
+    def _encodeFilenameFlags(self):
+        return self.filename.encode("cp932"), self.flag_bits & ~0x800
+
+def make_zip(path, entries, cp932=False):
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries:
+            info = (_Cp932Info if cp932 else zipfile.ZipInfo)(name, date_time=(2025, 4, 1, 9, 30, 0))
+            zf.writestr(info, data)
+    return path
+
+base38 = tempfile.mkdtemp(prefix="v2uz_")
+ensure_structure(base38)
+desk38 = tempfile.mkdtemp(prefix="desk38_")
+z1 = make_zip(os.path.join(desk38, "受領一式.zip"),
+              [("受領一式/図面/平面図.dwg", b"dwg"), ("受領一式/座標.sim", b"sim")])
+ops38 = ingest_drop(base38, [z1], toggle="receive")
+tg38 = uz.received_zips(base38, ops38)
+check("受領フォルダに入った zip を展開対象として見つける",
+      len(tg38) == 1 and tg38[0][0].endswith("受領一式.zip"))
+ext1 = uz.extract_zip(base38, tg38[0][0], tg38[0][1])
+root1 = ext1["dst"]
+check("中身が1つのフォルダなら二重にせず、そのフォルダ名で展開",
+      os.path.basename(root1) == "受領一式"
+      and os.path.exists(os.path.join(root1, "図面", "平面図.dwg"))
+      and os.path.exists(os.path.join(root1, "座標.sim")))
+check("原本の zip は残る", os.path.exists(tg38[0][0]))
+check("元の更新日時を残す",
+      _time.localtime(os.path.getmtime(os.path.join(root1, "座標.sim")))[:3] == (2025, 4, 1))
+check("同じバッチで記録する（ドロップの「元に戻す」で一緒に戻る）",
+      ext1["batch"] == ops38[0]["batch"] and ext1["op"] == "extract")
+
+recv38 = os.path.dirname(tg38[0][0])
+z2 = make_zip(os.path.join(recv38, "支給データ.zip"),
+              [("配置図.pdf", b"pdf"), ("写真/現場.jpg", b"jpg")], cp932=True)
+ext2 = uz.extract_zip(base38, z2)
+check("Windows で作った zip（Shift_JIS のファイル名）も文字化けしない",
+      os.path.exists(os.path.join(ext2["dst"], "配置図.pdf"))
+      and os.path.exists(os.path.join(ext2["dst"], "写真", "現場.jpg"))
+      and os.path.basename(ext2["dst"]) == "支給データ")
+
+z3 = make_zip(os.path.join(recv38, "危険.zip"),
+              [("../外へ.txt", b"x"), ("/絶対.txt", b"x"), ("C:/ドライブ.txt", b"x"),
+               ("正常.txt", b"ok"), ("名前?.txt", b"x")])
+logs38 = []
+ext3 = uz.extract_zip(base38, z3, log_cb=logs38.append)
+check("zip の外へ出るパスは展開しない（zip slip 対策）",
+      not os.path.exists(os.path.join(recv38, "外へ.txt"))
+      and not os.path.exists(os.path.join(os.path.dirname(recv38), "外へ.txt"))
+      and sorted(os.listdir(ext3["dst"])) == ["名前_.txt", "正常.txt"]
+      and sum("不正なパス" in l for l in logs38) == 3)
+
+zpw = make_zip(os.path.join(recv38, "パスワード.zip"), [("秘密.dwg", b"x")])
+raw = bytearray(open(zpw, "rb").read())  # 暗号化フラグを立てる（zipfile は書き込み時に消すため直接）
+for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+    i = raw.find(sig)
+    raw[i + off] |= 0x1
+open(zpw, "wb").write(bytes(raw))
+logs38.clear()
+check("パスワード付き zip は展開しない",
+      uz.extract_zip(base38, zpw, log_cb=logs38.append) is None
+      and not os.path.exists(os.path.join(recv38, "パスワード"))
+      and any("パスワード" in l for l in logs38))
+bad = put(recv38, "壊れた.zip", b"not a zip")
+check("壊れた zip は展開しない", uz.extract_zip(base38, bad) is None)
+
+z5 = make_zip(os.path.join(recv38, "大容量.zip"), [("a.las", b"x" * 10)])
+real_du = shutil.disk_usage
+shutil.disk_usage = lambda p: real_du(p)._replace(free=1024)
+try:
+    logs38.clear()
+    r5 = uz.extract_zip(base38, z5, log_cb=logs38.append)
+finally:
+    shutil.disk_usage = real_du
+check("空き容量が足りなければ展開しない", r5 is None and any("空き容量" in l for l in logs38))
+
+z6 = make_zip(os.path.join(recv38, "途中失敗.zip"), [("1.dwg", b"a"), ("2.dwg", b"b")])
+calls6 = []
+real_open38 = open
+def _fail_second(path, mode="r", *a, **k):
+    if "w" in mode:
+        calls6.append(path)
+        if len(calls6) == 2:
+            raise OSError(28, "空き容量不足（テスト）")
+    return real_open38(path, mode, *a, **k)
+uz.open = _fail_second
+try:
+    r6 = uz.extract_zip(base38, z6)
+finally:
+    del uz.open
+check("途中で失敗したら展開途中のフォルダを残さない",
+      r6 is None and not os.path.exists(os.path.join(recv38, "途中失敗")) and os.path.exists(z6))
+
+h38 = History(os.path.join(base38, "h.json"))
+h38.record(ops38); h38.record([ext1])
+put(os.path.join(root1, "図面"), "自分で追加.dwg")
+n38 = h38.undo_batch(ops38[0]["batch"])
+check("元に戻す: 展開したファイルを消し、zip を元の場所へ戻す",
+      n38 == 2 and os.path.exists(z1) and not os.path.exists(os.path.join(root1, "座標.sim"))
+      and not os.path.exists(os.path.join(root1, "図面", "平面図.dwg")))
+check("元に戻す: 展開後に自分で追加したファイルは残す",
+      os.path.exists(os.path.join(root1, "図面", "自分で追加.dwg")))
+check("受領フォルダ以外の zip や zip 以外は対象外",
+      uz.received_zips(base38, [{"op": "move", "dst": z1, "batch": "b"},
+                                {"op": "move", "dst": os.path.join(root1, "図面", "自分で追加.dwg")},
+                                {"op": "copy", "dst": z2}]) == [])
+shutil.rmtree(base38); shutil.rmtree(desk38)
+
+print("[39] 提出パッケージの作成")
+import core.submit as sb
+base39 = tempfile.mkdtemp(prefix="v2pk_")
+ensure_structure(base39)
+f39a = put(os.path.join(base39, rules.WORK_DIR), "平面図_v3.dwg", b"dwg-data")
+f39b = put(tempfile.mkdtemp(prefix="desk39_"), "断面図.pdf", b"pdf-data")
+logs39 = []
+folder39, zip39, ops39 = sb.create_package(
+    base39, [f39a, f39b, os.path.dirname(f39b)], to="○○建設 △△様",
+    subject="第3回 変更図面/差替", note="差し替え分です", log_cb=logs39.append)
+check("11_図面_提出済 に「日付_提出_件名」のフォルダ（使えない文字は置き換え）",
+      os.path.dirname(folder39) == os.path.join(base39, rules.SUBMIT_DIR)
+      and os.path.basename(folder39) == f"{TODAY}_提出_第3回 変更図面_差替")
+check("提出物のコピーと提出一覧があり、元のファイルはそのまま",
+      sorted(os.listdir(folder39)) == ["平面図_v3.dwg", "提出一覧.csv", "断面図.pdf"]
+      and os.path.exists(f39a) and os.path.exists(f39b))
+with open(os.path.join(folder39, "提出一覧.csv"), encoding="utf-8-sig", newline="") as f:
+    rows39 = list(csv.reader(f))
+check("提出一覧: 提出日・提出先・件名・備考とファイル一覧（Excel で開ける BOM 付き）",
+      rows39[0] == ["提出日", TODAY] and rows39[1] == ["提出先", "○○建設 △△様"]
+      and rows39[3] == ["備考", "差し替え分です"] and rows39[6][:2] == ["No", "ファイル名"]
+      and [r[1] for r in rows39[7:]] == ["平面図_v3.dwg", "断面図.pdf"]
+      and rows39[7][5] == rules.WORK_DIR)
+with zipfile.ZipFile(zip39) as zf:
+    names39 = sorted(zf.namelist())
+check("zip に提出物と提出一覧が入る",
+      zip39 == folder39 + ".zip" and names39 == ["平面図_v3.dwg", "提出一覧.csv", "断面図.pdf"])
+check("操作: フォルダ作成・コピー×2・一覧・zip", [o["op"] for o in ops39]
+      == ["create", "copy", "copy", "create", "create"] and len({o["batch"] for o in ops39}) == 1)
+h39 = History(os.path.join(base39, "h.json")); h39.record(ops39)
+check("元に戻すと作った物をすべて消す（元のファイルは残る）",
+      h39.undo_last() == 5 and not os.path.exists(folder39) and not os.path.exists(zip39)
+      and os.path.exists(f39a) and os.path.exists(f39b))
+try:
+    sb.create_package(base39, [os.path.dirname(f39b)])
+    empty_err = False
+except ValueError:
+    empty_err = True
+check("提出するファイルが無ければ作らない", empty_err
+      and os.listdir(os.path.join(base39, rules.SUBMIT_DIR)) == [])
+real_copy39 = sb.copy_file
+calls39 = []
+def _copy_fails(a, b, cb=None):
+    calls39.append(a)
+    if len(calls39) == 2:
+        raise OSError(28, "空き容量不足（テスト）")
+    return real_copy39(a, b, cb)
+sb.copy_file = _copy_fails
+try:
+    sb.create_package(base39, [f39a, f39b], subject="失敗")
+except OSError:
+    pass
+finally:
+    sb.copy_file = real_copy39
+check("途中で失敗したら作りかけを残さない",
+      os.listdir(os.path.join(base39, rules.SUBMIT_DIR)) == [])
+check("件名が空なら提出先を名前に使う",
+      sb.package_name("", "A社", "2026-01-02") == "2026-01-02_提出_A社"
+      and sb.package_name("", "", "2026-01-02") == "2026-01-02_提出")
+shutil.rmtree(base39)
+
+print("[40] 総点検: zip 展開・提出パッケージ・学習・履歴の不具合修正")
+base40 = tempfile.mkdtemp(prefix="v2bc_")
+ensure_structure(base40)
+recv40 = os.path.join(base40, rules.RECEIVE_DIR, "2026-12-06_受領")
+os.makedirs(recv40)
+z40 = make_zip(os.path.join(recv40, "大きい.zip"), [("a.las", b"x"), ("b.las", b"y")])
+real_zopen = zipfile.ZipFile.open
+def _deflate64(self, name, mode="r", *a, **k):
+    if mode == "r":
+        raise NotImplementedError("That compression method is not supported")
+    return real_zopen(self, name, mode, *a, **k)
+zipfile.ZipFile.open = _deflate64
+logs40 = []
+try:
+    r40 = uz.extract_zip(base40, z40, log_cb=logs40.append)
+finally:
+    zipfile.ZipFile.open = real_zopen
+check("未対応の圧縮形式（Deflate64 等）: 途中の展開先を残さず、理由をログに出す",
+      r40 is None and not os.path.exists(os.path.join(recv40, "大きい"))
+      and any("エクスプローラで展開" in l for l in logs40))
+
+ext40 = uz.extract_zip(base40, z40)
+open(z40, "wb").write(b"broken now")
+h40 = History(os.path.join(base40, "h.json"))
+h40.record([ext40])
+logs40.clear()
+check("元に戻す: zip が壊れていても止まらず、展開先は残す",
+      h40.undo_last(log_cb=logs40.append) == 1 and os.path.isdir(ext40["dst"])
+      and h40.recent() == [] and any("読めない" in l for l in logs40))
+
+h40b = History(os.path.join(base40, "h2.json"))
+h40b.record([{"op": "move", "src": "a1", "dst": "b1", "batch": "A"}])
+h40b.record([{"op": "move", "src": "a2", "dst": "b2", "batch": "B"}])
+h40b.attach([{"op": "extract", "src": "b1", "dst": "x", "batch": "A"}])
+check("後から終わった展開は同じバッチの直後に記録（バッチが離れない）",
+      [o["batch"] for o in h40b.recent()] == ["A", "A", "B"])
+h40b.attach([{"op": "extract", "src": "z", "dst": "y", "batch": "C"}])
+check("同じバッチが無ければ末尾に記録", h40b.recent()[-1]["batch"] == "C")
+
+real_undo_extract = uz.undo_extract
+def _boom(op, log_cb=None):
+    raise ValueError("想定外（テスト）")
+uz.undo_extract = _boom
+try:
+    h40c = History(os.path.join(base40, "h3.json"))
+    h40c.record([{"op": "extract", "src": z40, "dst": ext40["dst"], "batch": "E"}])
+    n40 = h40c.undo_last()
+    survived40 = True
+except Exception:
+    survived40 = False
+finally:
+    uz.undo_extract = real_undo_extract
+check("元に戻す中の想定外のエラーでも履歴を失わない（再試行できる）",
+      survived40 and n40 == 0 and len(h40c.recent()) == 1)
+
+base40p = tempfile.mkdtemp(prefix="v2pz_")
+ensure_structure(base40p)
+f40 = put(tempfile.mkdtemp(), "図面.dwg")
+real_zwrite = zipfile.ZipFile.write
+def _zip_fails(self, *a, **k):
+    raise OSError(28, "空き容量不足（テスト）")
+zipfile.ZipFile.write = _zip_fails
+try:
+    sb.create_package(base40p, [f40], subject="容量不足")
+except OSError:
+    pass
+finally:
+    zipfile.ZipFile.write = real_zwrite
+check("提出パッケージ: zip の作成に失敗したら書きかけの zip もフォルダも残さない",
+      os.listdir(os.path.join(base40p, rules.SUBMIT_DIR)) == [])
+
+saved40 = [dict(r) for r in rules.LEARNED]
+rules._apply({"folders": {k: sorted(v) for k, v in rules.FOLDERS.items()},
+              "keywords": rules.KEYWORDS,
+              "learned": [{"keyword": "図", "ext": ".pdf", "folder": rules.OTHERS},
+                          {"keyword": "図面", "ext": ".pdf", "folder": rules.OTHERS}]})
+check("学習ルール: 1文字のキーワードは使わない（多くのファイルに一致してしまう）",
+      [r["keyword"] for r in rules.LEARNED] == ["図面"])
+rules._apply({"folders": {k: sorted(v) for k, v in rules.FOLDERS.items()},
+              "keywords": rules.KEYWORDS, "learned": saved40})
+shutil.rmtree(base40); shutil.rmtree(base40p)
+
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

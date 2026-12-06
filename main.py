@@ -6,7 +6,7 @@ import traceback
 import warnings
 from datetime import datetime
 
-from PySide6.QtCore import QLockFile, Qt
+from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -16,6 +16,7 @@ ERROR_LOG = os.path.join(DATA_DIR, "error.log")
 from ui import theme
 from ui.drop_zone import DropZone
 from ui.main_window import MainWindow
+from ui.sendto import SendToServer, parse_args, send_to_running
 
 
 def make_tray(app, window, zone) -> QSystemTrayIcon:
@@ -63,24 +64,42 @@ def install_excepthook(window_ref):
     sys.excepthook = hook
 
 
-def main():
+def main(argv=None):
+    argv = list(sys.argv if argv is None else argv)
+    toggle, sent_paths = parse_args(argv)  # 右クリック「送る」から起動されたとき
     try:  # HiDPI（125〜150%スケール）での端数処理を滑らかに
         QApplication.setHighDpiScaleFactorRoundingPolicy(
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     except AttributeError:
         pass
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(argv)
     app.setQuitOnLastWindowClosed(False)
 
     # 二重起動の防止（2つ動くと履歴・設定を互いに上書きし、元に戻せなくなる）
     lock = QLockFile(os.path.join(DATA_DIR, "SiteSorter.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(100):
+        if sent_paths:
+            # 「送る」: 起動中の SiteSorter にファイルを渡して終わる
+            if send_to_running(toggle, sent_paths):
+                return 0
+            QMessageBox.warning(
+                None, "SiteSorter",
+                "起動中の SiteSorter にファイルを渡せませんでした。\n"
+                "少し待ってからもう一度お試しください。")
+            return 1
         QMessageBox.information(
             None, "SiteSorter",
             "SiteSorter は既に起動しています。\n"
             "タスクトレイのアイコンから画面を開いてください。")
         return 0
+
+    # 2つ目の起動（「送る」）からファイルを受け取る。画面ができる前に届いた分は貯めておく
+    server = SendToServer(app)
+    pending = []
+    server.received.connect(lambda t, p: pending.append((t, p)))
+    if not server.listen():
+        print("「送る」の受付を開始できませんでした", file=sys.stderr)
 
     window = None
     install_excepthook(lambda: window)
@@ -102,7 +121,15 @@ def main():
     tray = make_tray(app, window, zone)  # noqa: F841
     app.aboutToQuit.connect(window.wait_for_worker)
 
-    window.show()
+    server.received.disconnect()
+    server.received.connect(zone.receive_paths)
+    if sent_paths:
+        pending.insert(0, (toggle, sent_paths))
+    for t, p in pending:
+        QTimer.singleShot(0, lambda t=t, p=p: zone.receive_paths(p, t))
+
+    if not sent_paths:  # 「送る」で起動したときはメイン画面を出さず、結果はドロップゾーンに出す
+        window.show()
     if settings.get("drop_zone_visible", True):
         zone.show()
     code = app.exec()

@@ -39,10 +39,10 @@ def wait(ms):
         app.processEvents()
         time.sleep(0.01)
 
-def drop(zone, paths):
+def drop(zone, paths, pos=QPointF(5, 5)):
     md = QMimeData()
     md.setUrls([QUrl.fromLocalFile(p) for p in paths])
-    zone.dropEvent(QDropEvent(QPointF(5, 5), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+    zone.dropEvent(QDropEvent(pos, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
 
 def put(d, name):
     os.makedirs(d, exist_ok=True)
@@ -125,6 +125,276 @@ sys.excepthook = sys.__excepthook__
 log_text = open(app_main.ERROR_LOG, encoding="utf-8").read()
 check("error.log に詳細", "テスト用のエラー" in log_text and "Traceback" in log_text)
 check("ログ画面に案内", "想定外のエラー" in mw.log_view.toPlainText())
+
+print("[8] ドロップゾーンの受け口: 落とした場所で 通常／提出／受領 が決まる")
+import subprocess
+import ui.drop_zone as dzmod
+from ui import dialogs
+from ui.rule_editor import RuleEditor
+from ui.sendto import (SendToServer, decode_payload, parse_args,
+                       shortcut_script, SENDTO_ENTRIES)
+site8 = tempfile.mkdtemp(prefix="ui_site_")
+mw8 = MainWindow({"site_folder": site8})
+z8 = DropZone({"site_folder": site8}, mw8)
+z8.show(); wait(50)
+def center(w):
+    return QPointF(w.mapTo(z8, w.rect().center()))
+check("各枠の位置でモードが分かる",
+      z8.mode_at(center(z8.box_submit).toPoint()) == "submit"
+      and z8.mode_at(center(z8.box_receive).toPoint()) == "receive"
+      and z8.mode_at(center(z8.label).toPoint()) is None)
+d8 = tempfile.mkdtemp()
+f_sub, f_rec, f_nor = put(d8, "提出図.dwg"), put(d8, "受領図.dwg"), put(d8, "作業図.dwg")
+drop(z8, [f_sub], center(z8.box_submit)); wait(1000)
+check("「提出」に落とす → 10と11へ同時コピー（元は残る）",
+      os.path.exists(f_sub) and "提出" in z8.label.text()
+      and os.listdir(os.path.join(site8, rules.SUBMIT_DIR)))
+drop(z8, [f_rec], center(z8.box_receive)); wait(1000)
+check("「受領」に落とす → 12_社外受領データへ",
+      not os.path.exists(f_rec) and "受領" in z8.label.text()
+      and os.listdir(os.path.join(site8, rules.RECEIVE_DIR)))
+drop(z8, [f_nor], center(z8.label)); wait(1000)
+check("上の枠に落とす → 通常の仕分け",
+      os.path.exists(os.path.join(site8, rules.WORK_DIR, "作業図.dwg")) and "処理" in z8.label.text())
+
+print("[9] 結果の「開く」: 仕分けた先を開く")
+opened = []
+real_reveal = dzmod.reveal
+dzmod.reveal = opened.append
+try:
+    check("結果表示中は「開く」「戻す」が出る",
+          z8.btn_open.isVisibleTo(z8) and z8.btn_undo.isVisibleTo(z8))
+    z8.btn_open.click()
+finally:
+    dzmod.reveal = real_reveal
+check("仕分けたファイルの場所を開く",
+      opened == [os.path.join(site8, rules.WORK_DIR, "作業図.dwg")])
+check("開く先: いちばん多く入ったフォルダのファイル",
+      dzmod.open_target([{"dst": "/a/x/1"}, {"dst": "/a/y/2"}, {"dst": "/a/y/3"}]) == "/a/y/2"
+      and dzmod.open_target([]) is None)
+z8._reset_label()
+check("表示が戻ると「開く」も消える", not z8.btn_open.isVisibleTo(z8))
+
+print("[10] 確認画面での選択を覚える")
+saved_learned = [dict(r) for r in rules.LEARNED]
+real_ask_zip, real_offer = dialogs.ask_zip, dialogs.offer_learn
+asked10 = []
+def _ask_zip(parent, name):
+    asked10.append(name)
+    return rules.RECEIVE_DIR
+dialogs.ask_zip = _ask_zip
+dialogs.offer_learn = lambda parent, name, folder: rules.suggest_keyword(name)
+try:
+    drop(z8, [put(d8, "納品物_20261201.zip")]); wait(1000)
+    check("1回目は確認し、「覚える」で学習ルールに保存",
+          asked10 == ["納品物_20261201.zip"]
+          and {"keyword": "納品物", "ext": ".zip", "folder": rules.RECEIVE_DIR} in rules.LEARNED)
+    drop(z8, [put(d8, "納品物_20261215.zip")]); wait(1000)
+    check("2回目は確認なしで同じ先へ（通常の仕分けとして）", asked10 == ["納品物_20261201.zip"]
+          and "✔ 1件 処理" in z8.label.text() and "12_社外受領データ" in z8.label.text())
+    check("ログに学習した内容が出る", "[学習]" in mw8.log_view.toPlainText())
+    dialogs.offer_learn = lambda parent, name, folder: None
+    asked10.clear()
+    dec10 = dialogs.confirm_inbox_pending(mw8, [("見積_A.zip", "zip", None),
+                                               ("納品物_追加.zip", "zip", None)])
+    check("一括仕分けの確認: 学習済みは聞かない／「今回だけ」は保存しない",
+          asked10 == ["見積_A.zip"] and dec10["納品物_追加.zip"] == rules.RECEIVE_DIR
+          and not any(r["keyword"].startswith("見積") for r in rules.LEARNED))
+finally:
+    dialogs.ask_zip, dialogs.offer_learn = real_ask_zip, real_offer
+dlg10 = dialogs.LearnDialog(mw8, "2026-12-01_納品データ_v2.zip", rules.OTHERS)
+check("学習の確認画面: キーワード候補が入っている", dlg10.keyword() == "納品データ")
+ed10 = RuleEditor(mw8)
+check("ルール編集に「学習ルール」が出る", ed10.learn_table.rowCount() == len(rules.LEARNED) >= 1)
+ed10.learn_table.selectRow(0); ed10._del(ed10.learn_table); ed10._save()
+check("学習ルールを削除して保存できる", len(rules.LEARNED) == ed10.learn_table.rowCount())
+rules.save_rules(learned=saved_learned)
+
+print("[11] 右クリック「送る」: 起動引数・受け渡しデータ")
+check("起動引数の解釈",
+      parse_args(["SiteSorter.exe", "--sendto", "submit", "a.dwg", "b.pdf"]) == ("submit", ["a.dwg", "b.pdf"])
+      and parse_args(["main.py", "--sendto", "normal", "x"]) == (None, ["x"])
+      and parse_args(["main.py"]) == (None, None)
+      and parse_args(["main.py", "--sendto", "悪い", "x"]) == (None, None))
+check("不正な受け渡しデータは捨てる",
+      decode_payload(b"not json") is None and decode_payload(b"[1]") is None
+      and decode_payload('{"toggle": "rm", "paths": ["a"]}'.encode()) is None
+      and decode_payload(b'{"toggle": null, "paths": [1, ""]}') is None
+      and decode_payload(b"x" * (5 * 1024 * 1024)) is None
+      and decode_payload('{"toggle": "receive", "paths": ["a.dwg"]}'.encode()) == ("receive", ["a.dwg"]))
+script = shortcut_script(r"C:\Users\o'neil\SendTo", r"C:\Tools\SiteSorter.exe", "", r"C:\i.ico")
+check("「送る」ショートカット作成スクリプト（3項目・引数・引用符のエスケープ）",
+      script.count("$s.Save()") == 3 and "--sendto submit" in script
+      and "o''neil" in script and all(t in script for t, _ in SENDTO_ENTRIES))
+
+print("[12] 右クリック「送る」: 2つ目の起動は起動中の SiteSorter にファイルを渡して終わる")
+server = SendToServer()
+check("受付を開始できる", server.listen())
+got12 = []
+server.received.connect(lambda t, p: got12.append((t, p)))
+lock12 = QLockFile(os.path.join(config.DATA_DIR, "SiteSorter.lock"))
+lock12.tryLock(100)
+f12 = put(d8, "送る図面.dwg")
+env = dict(os.environ, APPDATA=DATA_TMP, HOME=DATA_TMP, QT_QPA_PLATFORM="offscreen")
+proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"),
+                         "--sendto", "submit", f12], env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+t0 = time.time()
+while (proc.poll() is None or not got12) and time.time() - t0 < 30:
+    wait(50)
+lock12.unlock()
+check("2つ目の起動は正常終了する", proc.poll() == 0)
+check("起動中の SiteSorter がファイルと「提出」を受け取る", got12 == [("submit", [f12])])
+server.server.close()
+
+print("[13] 「送る」で届いたファイルはドロップと同じ流れで処理し、結果を見せる")
+z8.hide()
+f13 = put(d8, "送られた断面.dxf")
+z8.receive_paths([f13], None); wait(1000)
+check("隠していたドロップゾーンを一時的に表示して結果を出す",
+      z8.isVisible() and "処理" in z8.label.text()
+      and os.path.exists(os.path.join(site8, rules.WORK_DIR, "送られた断面.dxf")))
+z8._reset_label()
+check("表示が戻ると元どおり隠れる", not z8.isVisible())
+
+print("[14] 受領 zip の自動展開（ドロップゾーン）")
+import zipfile
+def make_zip(path, entries):
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries:
+            zf.writestr(name, data)
+    return path
+site14 = tempfile.mkdtemp(prefix="ui_uz_")
+mw14 = MainWindow({"site_folder": site14, "auto_extract_zip": True})
+z14 = DropZone(mw14.settings, mw14); z14.show(); wait(50)
+zip14 = make_zip(os.path.join(tempfile.mkdtemp(), "受領データ.zip"),
+                 [("図面/平面図.dwg", b"a" * 1000), ("座標.sim", b"b")])
+progress_seen = []
+real_show = z14._show_result
+undo_while_extracting = []
+def _spy(*a, **k):
+    r = real_show(*a, **k)
+    if k.get("extracting") is not None:
+        progress_seen.append(k["extracting"])
+        undo_while_extracting.append(z14.btn_undo.isVisibleTo(z14) or z14._undo_batch is not None)
+    return r
+z14._show_result = _spy
+drop(z14, [zip14], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+t0 = time.time()
+while (mw14.is_extracting() or "展開中" in z14.label.text() or not progress_seen) and time.time() - t0 < 20:
+    wait(50)
+wait(100)
+recv14 = os.path.join(site14, rules.RECEIVE_DIR)
+day14 = os.listdir(recv14)[0]
+root14 = os.path.join(recv14, day14, "受領データ")
+check("展開中は進捗を表示し、その間は「戻す」を出さない（Ctrl+Z も無効）",
+      0 in progress_seen and not any(undo_while_extracting))
+check("原本の zip を残したまま、同じ場所に展開する",
+      os.path.exists(os.path.join(recv14, day14, "受領データ.zip"))
+      and os.path.exists(os.path.join(root14, "図面", "平面図.dwg")))
+check("結果に展開件数を表示し、「開く」は展開先を開く",
+      "zip 1件 展開" in z14.label.text() and z14._open_target == root14
+      and z14.btn_undo.isVisibleTo(z14))
+check("展開も同じバッチで履歴に記録",
+      [o["op"] for o in mw14.history.recent()[-2:]] == ["move", "extract"]
+      and len({o["batch"] for o in mw14.history.recent()[-2:]}) == 1)
+z14.btn_undo.click(); wait(100)
+check("「戻す」で展開したファイルも消え、zip は元の場所へ",
+      os.path.exists(zip14) and not os.path.exists(root14))
+
+print("[15] 設定で自動展開を止められる")
+mw14.chk_extract.setChecked(False)
+check("設定に保存される", mw14.settings["auto_extract_zip"] is False)
+drop(z14, [zip14], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+wait(1000)
+check("展開しない（zip だけ受領フォルダへ）",
+      not mw14.is_extracting() and "展開" not in z14.label.text()
+      and not os.path.exists(root14))
+mw14.chk_extract.setChecked(True)
+
+print("[16] Inbox の一括仕分けで受領フォルダに入った zip も展開する")
+zip16 = make_zip(os.path.join(site14, rules.INBOX, "支給_配置図.zip"), [("配置図.pdf", b"p")])
+mw14._on_finished([{"op": "move", "src": "x", "batch": "b16",
+                    "dst": shutil.move(zip16, os.path.join(recv14, day14, "支給_配置図.zip"))}])
+t0 = time.time()
+while mw14.is_extracting() and time.time() - t0 < 20:
+    wait(50)
+wait(100)
+check("一括仕分け後に展開される",
+      os.path.exists(os.path.join(recv14, day14, "支給_配置図", "配置図.pdf")))
+check("展開中は一括仕分け・元に戻すボタンを止め、終わったら戻す", mw14.btn_run.isEnabled())
+
+print("[17] 提出パッケージ作成ダイアログ")
+from ui.submit_dialog import SubmitDialog
+f17a = put(os.path.join(site14, rules.WORK_DIR), "平面図.dwg")
+f17b = put(tempfile.mkdtemp(), "仕様書.pdf")
+dlg = SubmitDialog(mw14, site14, [f17a])
+dlg.add_files([f17b, f17a, os.path.dirname(f17b)])
+check("ファイルを追加（重複・フォルダは入れない）", dlg.files == [f17a, f17b] and dlg.list.count() == 2)
+dlg.ed_subject.setText("第1回提出")
+check("作成する名前を表示", dlg.name_label.text().endswith("_提出_第1回提出"))
+real_q = QMessageBox.question
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)  # 「場所を開きますか」→ いいえ
+try:
+    dlg._create()
+finally:
+    QMessageBox.question = real_q
+folder17, zip17 = dlg.result_paths
+check("作成できる（フォルダ・一覧・zip）",
+      os.path.isdir(folder17) and os.path.exists(os.path.join(folder17, "提出一覧.csv"))
+      and zip17 and os.path.exists(zip17) and len(dlg.ops) == 5)
+check("ログに出る", "[提出パッケージ]" in mw14.log_view.toPlainText())
+real_exec = SubmitDialog.exec
+def _auto_exec(self):
+    self.add_files([f17b]); self.ed_subject.setText("第2回")
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+    try:
+        self._create()
+    finally:
+        QMessageBox.question = real_q
+    return 1
+SubmitDialog.exec = _auto_exec
+try:
+    n_before = len(mw14.history.recent())
+    mw14.open_submit_package()
+finally:
+    SubmitDialog.exec = real_exec
+check("メイン画面から作ると履歴に記録され、元に戻せる",
+      len(mw14.history.recent()) == n_before + 4)
+mw14._undo()
+check("元に戻すとパッケージが消える",
+      not any("第2回" in n for n in os.listdir(os.path.join(site14, rules.SUBMIT_DIR))))
+
+print("[18] 総点検: 展開できなかった zip をドロップゾーンで知らせる・学習の最短文字数・進捗の間引き")
+zpw = make_zip(os.path.join(tempfile.mkdtemp(), "パスワード付き.zip"), [("秘密.dwg", b"x")])
+raw = bytearray(open(zpw, "rb").read())
+for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+    i = raw.find(sig); raw[i + off] |= 0x1
+open(zpw, "wb").write(bytes(raw))
+drop(z14, [zpw], QPointF(z14.box_receive.mapTo(z14, z14.box_receive.rect().center())))
+t0 = time.time()
+while (mw14.is_extracting() or "展開中" in z14.label.text()) and time.time() - t0 < 20:
+    wait(50)
+wait(1000)
+check("展開できなかった zip を表示し、理由はログ",
+      "展開できず" in z14.label.text() and "パスワード付き" in mw14.log_view.toPlainText()
+      and z14.btn_undo.isVisibleTo(z14))
+z14._reset_label()
+dlg18 = dialogs.LearnDialog(mw14, "図.pdf", rules.OTHERS)
+ok_btn = [b for b in dlg18.findChildren(type(z14.btn_undo)) if b.text() == "覚える"][0]
+dlg18.edit.setText("図")
+one_char_disabled = not ok_btn.isEnabled()
+dlg18.edit.setText("図面")
+check("学習: 1文字では「覚える」を押せない", one_char_disabled and ok_btn.isEnabled())
+from core.worker import ExtractWorker
+many = make_zip(os.path.join(site14, rules.RECEIVE_DIR, "多数.zip"),
+                [(f"f{i:04d}.txt", b"x") for i in range(1500)])
+w18 = ExtractWorker(site14, [(many, "b18")])
+emitted = []
+w18.progress.connect(lambda v, n: emitted.append(v))
+w18.run()  # スレッドを起こさず同期実行
+check("進捗の通知は % が変わったときだけ（1500ファイルでも最大101回）",
+      0 < len(emitted) <= 101 and emitted[-1] == 100)
 
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

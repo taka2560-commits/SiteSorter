@@ -25,7 +25,7 @@ venv\Scripts\pythonw.exe main.py
 python test_core.py       # コアエンジンテスト（分類・履歴・アンドゥ・EXIF）
 python test_phase_d.py    # Phase D 機能テスト
 python test_phase_e.py    # Phase E 機能テスト
-python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録）。画面なし環境は QT_QPA_PLATFORM=offscreen
+python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録・学習・「送る」・zip展開・提出パッケージ）。画面なし環境は QT_QPA_PLATFORM=offscreen
 ```
 
 **EXE ビルド:**
@@ -45,16 +45,20 @@ core/
   organizer.py       # ファイル分類＋移動エンジン（539行）
   history.py         # アンドゥスタック（最大50件・バッチ単位）
   capacity.py        # ディスク容量計算（キャッシュあり）
-  worker.py          # 非同期処理用 QThread ワーカー
+  worker.py          # 非同期処理用 QThread ワーカー（一括仕分け・容量計算・zip 展開）
+  unzip.py           # 受領 zip の自動展開と、その取り消し
+  submit.py          # 提出パッケージ（コピー＋提出一覧CSV＋zip）の作成
   versions.py        # 旧バージョンサフィックス検出（正規表現）
 ui/
   main_window.py     # 3ページサイドバー: ダッシュボード／履歴／設定（663行）
   drop_zone.py       # 常時前面表示のドラッグ＆ドロップウィジェット
   theme.py           # Earth・Night テーマ定義
-  dialogs.py         # 確認ダイアログ
+  dialogs.py         # 確認ダイアログ（複数マッチ・zip・フォルダ・学習の確認）
+  sendto.py          # 右クリック「送る」: 起動引数・起動中インスタンスへの受け渡し（QLocalServer）・ショートカット作成
   archive_dialog.py  # 旧バージョンアーカイブ UI
   retry_dialog.py    # 失敗・ロックファイルのリトライ UI
   rule_editor.py     # ソートルール編集 GUI（JSON バックエンド）
+  submit_dialog.py   # 提出パッケージ作成ダイアログ
 ```
 
 ### データフロー
@@ -66,17 +70,38 @@ ui/
 4. 操作を1バッチエントリとして `history.json` に記録
 
 **ドラッグ＆ドロップ（DropZone）:**
+0. 落とした場所でモードが決まる（`DropZone.mode_at()`）: 上の大きな枠＝通常、下の「提出」「受領」枠＝そのモード。トグルボタンは廃止
 1. `organizer.ingest_drop(base, paths, toggle)` — ファイルを即時分類・移動
 2. トグルモードで移動先が変わる: `None` = 通常分類、`submit` = 11 または 10、`receive` = 12。フォルダ（トグルなし）は `resolver("folder")` で `expand`（直下を個別仕分け）/ `keep`（丸ごと Inbox）/ `others`（丸ごと 90_その他）/ `None`（キャンセル）
 3. ロック中・書き込み中ファイルは理由をログに残してスキップ
-4. 結果（`summarize_ops()` による移動先フォルダ別の件数・未処理件数）をドロップゾーンに表示し、表示中は「元に戻す」/ Ctrl+Z で `History.undo_batch()` によりそのドロップのバッチだけを取り消す（バッチIDは `_batch_id()` でマイクロ秒単位）
+4. 結果（`summarize_ops()` による移動先フォルダ別の件数・未処理件数）をドロップゾーンに表示し、表示中は「元に戻す」/ Ctrl+Z で `History.undo_batch()` によりそのドロップのバッチだけを取り消す（バッチIDは `_batch_id()` でマイクロ秒単位）。「開く」はいちばん多く入ったフォルダを開く（`open_target()` → `reveal()`。Windows はファイルを選択した状態）
+
+**右クリック「送る」（ui/sendto.py）:**
+1. 設定画面のボタンで `%APPDATA%\Microsoft\Windows\SendTo` に「SiteSorter で仕分け／提出／受領」のショートカットを作る（PowerShell + WScript.Shell）
+2. ショートカットは `SiteSorter.exe --sendto normal|submit|receive ファイル…` で起動。既に起動中なら（ロック取得失敗）、`QLocalServer`（同じユーザーのみ）経由で起動中のインスタンスに渡して終了する
+3. 受け取った側は `DropZone.receive_paths()` でドロップと同じ流れで処理（ゾーンを隠していれば結果表示の間だけ表示）
+
+**受領 zip の自動展開（core/unzip.py）:**
+1. ドロップ・Inbox 一括仕分け・再試行で 12_社外受領データ 配下へ移動した zip（`received_zips()`）を、`MainWindow.extract_received()` が `ExtractWorker`（別スレッド）で展開する。設定 `auto_extract_zip`（既定 ON）で止められる
+2. 原本の zip は残し、同じフォルダに展開。中身が1つのフォルダだけならそのフォルダ名で展開（二重フォルダにしない）。元の更新日時を残す
+3. 展開の操作（`extract`）は元の移動と同じバッチで履歴に記録。取り消しは zip の中身と同じファイル（サイズ一致）だけを消し、後から追加されたファイルは残す（`undo_extract()`）
+4. ドロップゾーンは展開中「📦 展開中… N%」を出し、終わるまで「戻す」「開く」を出さない
+
+**提出パッケージ（core/submit.py・ui/submit_dialog.py）:**
+- 選んだファイルを `11_図面_提出済/<日付>_提出_<件名>/` にコピーし、`提出一覧.csv`（UTF-8 BOM・上に提出日/提出先/件名/備考）と同名の zip を作る。元のファイルは動かさない
+- 操作は create（フォルダ・一覧・zip）と copy で記録し、元に戻すとすべて消える。途中で失敗したら作りかけを消す
+
+**学習ルール（rules.LEARNED）:**
+- 確認画面（複数該当・zip）で移動先を選んだ直後に「次回から自動で仕分けますか？」と尋ね、「覚える」なら {キーワード, 拡張子, 移動先} を rules.json の `learned` に保存（`rules.learn()`）。キーワード候補は `rules.suggest_keyword()`（前後の日付・番号・版数を除く）
+- ルール編集の「学習ルール」タブで変更・削除できる。Inbox・11_図面_提出済・99_Archive・現場外は移動先にできない
 
 **分類優先順位（高 → 低）:**
 1. トグルモード上書き（submit → フォルダ 11 または 10、receive → 12）
-2. キーワードマッチ（ファイル名に設定キーワードを含む）
-3. 拡張子マッチ（フォルダの拡張子リストに一致）
-4. デフォルト → `90_その他`
-5. 複数マッチ・zip → ユーザー判断が必要
+2. 学習ルール（確認画面での選択を覚えたもの。キーワード＋拡張子、大文字小文字は区別しない）
+3. キーワードマッチ（ファイル名に設定キーワードを含む）
+4. 拡張子マッチ（フォルダの拡張子リストに一致）
+5. デフォルト → `90_その他`
+6. 複数マッチ・zip → ユーザー判断が必要
 
 ### 標準フォルダ構成（v2）
 
@@ -103,7 +128,7 @@ ui/
 
 - `settings.json` — テーマ・現場フォルダパス・ドロップゾーン位置・容量キャッシュ・テンプレート
 - `rules.json` — フォルダ定義（キーワード・拡張子）。v1→v2 マイグレーション内蔵
-- `history.json` — アンドゥスタック（最大50件・バッチ単位）
+- `history.json` — アンドゥスタック（最大50件・バッチ単位）。操作の種類: move / copy / copy_dual / extract（zip 展開）/ create（作成物）
 
 JSON 読み込みの最大ファイルサイズ: **10 MB**（メモリ枯渇防止のため強制）
 
@@ -119,6 +144,7 @@ JSON 読み込みの最大ファイルサイズ: **10 MB**（メモリ枯渇防�
 - 移動は失敗時に中途半端な状態を残さない: 別ドライブ移動で元を消せなければコピーを消す（`move_file`）、フォルダのコピー失敗時は途中のコピーを消す（`move_tree`）、提出の2箇所目のコピー失敗時は1箇所目を消す
 - 元に戻せなかった操作（使用中など）は履歴に残して再試行可能にする。移動先が消えている操作だけ履歴から外す（`History._undo_ops`）
 - settings.json / rules.json / history.json は `config.write_json_atomic()`（一時ファイル → 置き換え）で保存する。読めなかった settings.json は `.broken` に退避
+- zip の展開は展開先の外に書かない（`../`・絶対パス・ドライブ指定の項目は飛ばす）。パスワード付き・壊れた zip・空き容量不足・申告より大きい中身は展開せず、途中まで展開した分は消す。Shift_JIS のファイル名（UTF-8 フラグ無し）は cp932 で読み直す
 - 二重起動は `QLockFile`（`%APPDATA%\SiteSorter\SiteSorter.lock`）で防ぐ。想定外の例外は `error.log` とログ画面に出す（EXE はコンソールが無い）
 - 仕分けループ内の失敗はファイル単位で捕捉し、移動済み分の操作（Undo用）を失わない。`SortWorker` は例外時も `finished_batch` を必ず送る
 

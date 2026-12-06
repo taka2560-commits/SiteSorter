@@ -11,28 +11,29 @@ FIXED = (rules.INBOX, rules.OTHERS, rules.SUBMIT_DIR, rules.ARCHIVE)
 
 
 def _table(headers, col0_width=200):
-    t = QTableWidget(0, 2)
+    t = QTableWidget(0, len(headers))
     t.setHorizontalHeaderLabels(headers)
     t.horizontalHeader().setStretchLastSection(True)
     t.setColumnWidth(0, col0_width)
     return t
 
 
-def _add_row(t, a, b):
+def _add_row(t, *cells):
     r = t.rowCount()
     t.insertRow(r)
-    t.setItem(r, 0, QTableWidgetItem(a))
-    t.setItem(r, 1, QTableWidgetItem(b))
+    for c, text in enumerate(cells):
+        t.setItem(r, c, QTableWidgetItem(text))
 
 
 def _rows(t):
     out = []
     for r in range(t.rowCount()):
-        i0, i1 = t.item(r, 0), t.item(r, 1)
-        a = (i0.text() if i0 else "").strip()
-        b = (i1.text() if i1 else "").strip()
-        if a or b:
-            out.append((r, a, b))
+        cells = []
+        for c in range(t.columnCount()):
+            it = t.item(r, c)
+            cells.append((it.text() if it else "").strip())
+        if any(cells):
+            out.append((r, *cells))
     return out
 
 
@@ -86,6 +87,24 @@ class RuleEditor(QDialog):
         r2.addWidget(b2a); r2.addWidget(b2d); r2.addStretch()
         l2.addLayout(r2)
         tabs.addTab(w2, "キーワード辞書")
+
+        # --- タブ3: 学習ルール ---
+        w3 = QWidget()
+        l3 = QVBoxLayout(w3)
+        info3 = QLabel("確認画面（複数該当・zip）で「覚える」を選んだルールです。"
+                       "キーワード辞書より優先されます。拡張子が空欄なら全ての種類に適用。")
+        info3.setWordWrap(True)
+        l3.addWidget(info3)
+        self.learn_table = _table(["キーワード", "拡張子", "移動先フォルダ"], 150)
+        for r in rules.LEARNED:
+            _add_row(self.learn_table, r["keyword"], r["ext"], r["folder"])
+        l3.addWidget(self.learn_table)
+        r3 = QHBoxLayout()
+        b3d = QPushButton("選択行を削除")
+        b3d.clicked.connect(lambda: self._del(self.learn_table))
+        r3.addWidget(b3d); r3.addStretch()
+        l3.addLayout(r3)
+        tabs.addTab(w3, f"学習ルール（{len(rules.LEARNED)}）")
 
         lay.addWidget(tabs)
 
@@ -151,8 +170,18 @@ class RuleEditor(QDialog):
             if kws:
                 keywords[folder] = kws
 
+        learned = []
+        for r, kw, ext, folder in _rows(self.learn_table):
+            if not kw or not folder:
+                return self._err(f"学習ルールタブ {r + 1}行目: キーワードと移動先フォルダを入れてください。")
+            if len(kw) < rules.LEARN_MIN_LEN:
+                return self._err(f"学習ルールタブ {r + 1}行目: キーワードは{rules.LEARN_MIN_LEN}文字以上にしてください。")
+            if not rules.valid_folder_name(folder) or folder in rules._NOT_LEARNABLE:
+                return self._err(f"学習ルールの移動先「{folder}」は指定できません。")
+            learned.append({"keyword": kw, "ext": ext, "folder": folder})
+
         try:
-            rules.save_rules(folders=folders, keywords=keywords)
+            rules.save_rules(folders=folders, keywords=keywords, learned=learned)
         except OSError as e:
             return self._err(f"rules.json を保存できませんでした: {e}")
         self.accept()
