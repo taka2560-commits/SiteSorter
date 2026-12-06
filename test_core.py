@@ -684,6 +684,51 @@ check("雛形は現場内だけに置き、現場外の指定はスキップ",
       and os.path.exists(os.path.join(b36, "40_報告書・書類", "雛形.xlsx"))
       and any("雛形スキップ" in l for l in logs36))
 
+print("[37] 学習ルール（確認画面での選択を覚える）")
+check("キーワード候補: 日付・版数・番号を除く",
+      [rules.suggest_keyword(n) for n in
+       ("2026-12-01_納品データ_v2.zip", "A社_図面一式_20261201.zip", "見積書(2).pdf",
+        "第3回_打合せ資料.zip", "12345.zip")]
+      == ["納品データ", "A社_図面一式", "見積書", "打合せ資料", "12345"])
+saved37 = [dict(r) for r in rules.LEARNED]
+rules_snap37 = ({k: set(v) for k, v in rules.FOLDERS.items()},
+                {k: list(v) for k, v in rules.KEYWORDS.items()})
+def _restore37():
+    rules.save_rules(folders=rules_snap37[0], keywords=rules_snap37[1], learned=saved37)
+check("学習前: 座標報告書.pdf は複数該当（確認）", "multi" in rules.classify("座標報告書.pdf"))
+rules.learn("座標報告", ".pdf", "40_報告書・書類")
+check("学習後: キーワード辞書より優先して自動で決まる",
+      rules.classify("第2回_座標報告書.pdf") == {"folder": "40_報告書・書類"})
+check("拡張子が違えば適用しない", "multi" in rules.classify("座標報告書.xlsx"))
+rules.learn("納品", ".zip", rules.RECEIVE_DIR)
+check("zipも学習でき、大文字小文字を区別しない",
+      rules.classify("A社_NOUHIN_納品.ZIP") == {"folder": rules.RECEIVE_DIR})
+rules.learn("納品", ".zip", rules.OTHERS)
+check("同じ語・拡張子は上書き（重複しない）",
+      [r["folder"] for r in rules.LEARNED if r["keyword"] == "納品"] == [rules.OTHERS])
+rules.load_rules()
+check("rules.json に保存され、読み込み直しても残る",
+      rules.learned_folder("納品_最終.zip") == rules.OTHERS and len(rules.LEARNED) == 2)
+rules._apply({"folders": {"10_図面_作業用": [".dwg"]}, "keywords": {},
+              "learned": [{"keyword": "", "ext": ".zip", "folder": rules.OTHERS},
+                          {"keyword": "x", "ext": "zip", "folder": rules.INBOX},
+                          {"keyword": "y", "ext": "zip", "folder": "../外"},
+                          {"keyword": "z", "ext": "zip", "folder": rules.OTHERS}, "壊れた行"]})
+check("不正な学習ルール（空の語・Inbox・現場外・壊れた行）は読み込まない",
+      rules.LEARNED == [{"keyword": "z", "ext": ".zip", "folder": rules.OTHERS}])
+_restore37()
+base37 = tempfile.mkdtemp(prefix="v2ln_")
+rules.learn("支給", ".zip", rules.RECEIVE_DIR)
+z37 = put(tempfile.mkdtemp(), "支給データ_20261201.zip")
+asked = []
+ops37 = ingest_drop(base37, [z37], resolver=lambda k, n, c: asked.append(n))
+check("学習済みのzipはドロップで確認なしに仕分けられる",
+      not asked and len(ops37) == 1
+      and os.path.dirname(os.path.dirname(ops37[0]["dst"])) == os.path.join(base37, rules.RECEIVE_DIR))
+_restore37()
+check("後片付け: ルールが元に戻る", set(rules.FOLDERS) == set(rules_snap37[0]) and rules.LEARNED == saved37)
+shutil.rmtree(base37)
+
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

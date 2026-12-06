@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
-"""② クイック・インボックサー（常時最前面・高透過・提出/受領トグル付き）"""
-import os
-import sys
+"""② クイック・インボックサー（常時最前面・高透過）
 
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+上の大きな枠＝通常の仕分け、下の「提出」「受領」の枠＝そのモードで処理。
+落とした場所でモードが決まる（トグルの押し忘れ・戻し忘れが起きない）。
+"""
+import os
+import subprocess
+import sys
+from collections import Counter
+
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget,
 )
@@ -18,9 +24,29 @@ from ui import dialogs, theme
 SITE_LABEL_CSS = ("font-size: 10px; color: rgba(255, 255, 255, 180); "
                   "background: transparent;")
 IDLE_TEXT = "📥\nここにドロップ\n＝即仕分け"
-W, H = 150, 196
+W, H = 150, 220
+MODE_TEXT = {None: "仕分け", "submit": "提出処理", "receive": "受領保管"}
+BOX_TEXT = {"submit": "📤 提出", "receive": "📦 受領"}
+
+
+def reveal(path: str) -> None:
+    """エクスプローラで開く。ファイル・フォルダは選択した状態で表示する（Windows）"""
+    if os.name == "nt" and os.path.exists(path):
+        subprocess.Popen(f'explorer /select,"{os.path.normpath(path)}"')
+        return
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 RESULT_MS = 8000   # 結果と「元に戻す」を出しておく時間
 NOTICE_MS = 1500   # 短い通知（未設定・Undo完了など）
+
+
+def open_target(ops: list):
+    """「開く」で表示するパス: いちばん多く入ったフォルダの最初のファイル（無ければ None）"""
+    dsts = [d for op in ops for d in (op.get("dst"), op.get("dst2")) if d]
+    if not dsts:
+        return None
+    folder = Counter(os.path.dirname(d) for d in dsts).most_common(1)[0][0]
+    return next(d for d in dsts if os.path.dirname(d) == folder)
 
 
 class DropZone(QWidget):
@@ -30,6 +56,9 @@ class DropZone(QWidget):
         self.main_window = main_window
         self._drag_pos = None
         self._undo_batch = None   # 直前のドロップのバッチID（「元に戻す」の対象）
+        self._open_target = None  # 「開く」で表示する移動先
+        self._hover = None        # ドラッグ中に指している枠（None=通常 / submit / receive）
+        self._auto_shown = False  # 「送る」で処理するために一時的に表示したか
         self._reset_timer = QTimer(self)
         self._reset_timer.setSingleShot(True)
         self._reset_timer.timeout.connect(self._reset_label)
@@ -50,29 +79,35 @@ class DropZone(QWidget):
         self.label.setWordWrap(True)
         lay.addWidget(self.label, 1)
 
-        # 結果の直下に出す取り消しボタン（操作した場所で戻せるように）
-        self.btn_undo = QPushButton("↶ 元に戻す")
-        self.btn_undo.setFixedHeight(24)
+        # 結果の直下に出すボタン（操作した場所で戻す・行き先を開く）
+        rrow = QHBoxLayout()
+        rrow.setSpacing(4)
+        self.btn_undo = QPushButton("↶ 戻す")
         self.btn_undo.setToolTip("今のドロップで移動・コピーしたファイルを元に戻します（Ctrl+Z）")
         self.btn_undo.clicked.connect(self._undo_drop)
-        self.btn_undo.hide()
-        lay.addWidget(self.btn_undo)
+        self.btn_open = QPushButton("📂 開く")
+        self.btn_open.setToolTip("仕分けた先のフォルダを開きます")
+        self.btn_open.clicked.connect(self._open_result)
+        for b in (self.btn_undo, self.btn_open):
+            b.setFixedHeight(24)
+            b.hide()
+            rrow.addWidget(b)
+        lay.addLayout(rrow)
         QShortcut(QKeySequence.Undo, self, activated=self._undo_drop)
 
-        trow = QHBoxLayout()
-        self.tg_submit = QPushButton("提出用")
-        self.tg_receive = QPushButton("受領用")
-        for tg in (self.tg_submit, self.tg_receive):
-            tg.setCheckable(True)
-            tg.setFixedHeight(24)
-            trow.addWidget(tg)
-        self.tg_submit.toggled.connect(
-            lambda on: on and self.tg_receive.setChecked(False))
-        self.tg_receive.toggled.connect(
-            lambda on: on and self.tg_submit.setChecked(False))
-        self.tg_submit.setToolTip("ON中のドロップ: 10_図面_作業用 と 11_図面_提出済\\日付_提出 に同時コピー（zipは11のみ）")
-        self.tg_receive.setToolTip("ON中のドロップ: 12_社外受領データ へ原本保管（フォルダは丸ごと）")
-        lay.addLayout(trow)
+        # 落とす場所でモードを選ぶ受け口（大きめにして狙いやすく）
+        brow = QHBoxLayout()
+        brow.setSpacing(4)
+        self.box_submit = QLabel(BOX_TEXT["submit"], alignment=Qt.AlignCenter)
+        self.box_receive = QLabel(BOX_TEXT["receive"], alignment=Qt.AlignCenter)
+        self.box_submit.setToolTip(
+            "ここに落とす: 10_図面_作業用 と 11_図面_提出済\\日付_提出 に同時コピー（zipは11のみ）")
+        self.box_receive.setToolTip(
+            "ここに落とす: 12_社外受領データ\\日付_受領 へ原本保管（フォルダは丸ごと）")
+        for b in (self.box_submit, self.box_receive):
+            b.setFixedHeight(40)
+            brow.addWidget(b)
+        lay.addLayout(brow)
 
         self.site_label = QLabel("（現場未設定）", alignment=Qt.AlignCenter)
         self.site_label.setStyleSheet(SITE_LABEL_CSS)
@@ -89,18 +124,24 @@ class DropZone(QWidget):
         self._active = theme.drop_active()
         self.setStyleSheet(self._idle)
         c = theme.COLORS
-        tg_css = (
-            f"QPushButton {{ background: {c['surface']}; color: {c['muted']};"
-            f" border: 1px solid {c['border']}; border-radius: 6px;"
-            f" font-size: 10px; padding: 2px; }}"
-            f"QPushButton:checked {{ background: {c['accent']}; color: {c['bg']};"
-            f" border: none; font-weight: bold; }}")
-        self.tg_submit.setStyleSheet(tg_css)
-        self.tg_receive.setStyleSheet(tg_css)
-        self.btn_undo.setStyleSheet(
-            f"QPushButton {{ background: {c['surface']}; color: {c['text']};"
-            f" border: 1px solid {c['accent']}; border-radius: 6px;"
-            f" font-size: 11px; font-weight: bold; padding: 2px; }}")
+        for b in (self.btn_undo, self.btn_open):
+            b.setStyleSheet(
+                f"QPushButton {{ background: {c['surface']}; color: {c['text']};"
+                f" border: 1px solid {c['accent']}; border-radius: 6px;"
+                f" font-size: 11px; font-weight: bold; padding: 2px; }}")
+        self._paint_boxes()
+
+    def _paint_boxes(self):
+        """提出・受領の受け口の見た目（ドラッグ中に指している枠を強調）"""
+        c = theme.COLORS
+        for mode, box in (("submit", self.box_submit), ("receive", self.box_receive)):
+            if self._hover == mode:
+                css = (f"background: {c['accent']}; color: {c['bg']};"
+                       f" border: 2px solid #FFFFFF; font-weight: bold;")
+            else:
+                css = (f"background: {c['surface']}; color: {c['muted']};"
+                       f" border: 1px dashed {c['border']};")
+            box.setStyleSheet(f"QLabel {{ {css} border-radius: 8px; font-size: 11px; }}")
 
     def set_site(self, name: str) -> None:
         self.site_label.setText(name or "（現場未設定）")
@@ -116,21 +157,30 @@ class DropZone(QWidget):
         self.settings["drop_zone_visible"] = True
         save_settings(self.settings)
 
-    def _toggle(self):
-        if self.tg_submit.isChecked():
-            return "submit"
-        if self.tg_receive.isChecked():
-            return "receive"
+    def mode_at(self, pos: QPoint):
+        """ゾーン内の位置 → モード（提出・受領の枠の上なら そのモード、ほかは通常=None）"""
+        for mode, box in (("submit", self.box_submit), ("receive", self.box_receive)):
+            if QRect(box.mapTo(self, QPoint(0, 0)), box.size()).contains(pos):
+                return mode
         return None
+
+    def _set_hover(self, mode):
+        if mode != self._hover:
+            self._hover = mode
+            self._paint_boxes()
+        self.label.setText(f"⬇\n離して{MODE_TEXT[mode]}")
 
     # ---------- D&D（即時仕分け） ----------
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             self._reset_timer.stop()
             self.setStyleSheet(self._active)
-            mode = {"submit": "提出処理", "receive": "受領保管"}.get(
-                self._toggle(), "仕分け")
-            self.label.setText(f"⬇\n離して{mode}")
+            self._set_hover(self.mode_at(e.position().toPoint()))
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            self._set_hover(self.mode_at(e.position().toPoint()))
             e.acceptProposedAction()
 
     def dragLeaveEvent(self, e):
@@ -138,10 +188,20 @@ class DropZone(QWidget):
 
     def dropEvent(self, e):
         paths = [u.toLocalFile() for u in e.mimeData().urls()]
-        toggle = self._toggle()  # 「離して○○」と表示したモードで処理する
+        toggle = self.mode_at(e.position().toPoint())  # 落とした枠のモードで処理する
         e.acceptProposedAction()
+        self._hover = None
+        self._paint_boxes()
         # エクスプローラ側を待たせないため、ドロップ完了後に処理
         QTimer.singleShot(0, lambda: self._begin(paths, toggle))
+
+    def receive_paths(self, paths: list, toggle=None):
+        """右クリック「送る」から届いたファイルを、ドロップと同じ流れで処理する"""
+        if not self.isVisible():
+            self._auto_shown = True  # 結果を見せるため一時的に表示し、表示が消えたら隠す
+            self.show()
+        self.raise_()
+        self._begin(list(paths), toggle)
 
     def _begin(self, paths: list, toggle):
         """書き込み中チェックの1回目のstatを取り、待機はイベントループに任せる。
@@ -188,8 +248,6 @@ class DropZone(QWidget):
             self.main_window.add_retry_items(sk)
         self.setStyleSheet(self._idle)
         self._show_result(base, ops, sk, toggle)
-        self.tg_submit.setChecked(False)   # 事故防止: 処理後は自動OFF
-        self.tg_receive.setChecked(False)
         self.main_window.refresh_inbox()
 
     def _show_result(self, base: str, ops: list, skipped: list, toggle):
@@ -217,8 +275,16 @@ class DropZone(QWidget):
 
         if ops:
             self._undo_batch = ops[0].get("batch")
+            self._open_target = open_target(ops)
             self.btn_undo.show()
+            self.btn_open.setVisible(bool(self._open_target))
         self._reset_timer.start(RESULT_MS if ops or skipped else NOTICE_MS)
+
+    def _open_result(self):
+        """仕分けた先を開く（いちばん多く入ったフォルダを、ファイルを選択した状態で）"""
+        if self._open_target and os.path.exists(self._open_target):
+            reveal(self._open_target)
+        self._reset_timer.start(RESULT_MS)  # 開いた後も少しの間は「戻す」を押せるように
 
     def _undo_drop(self):
         """直前のドロップを取り消す（結果表示中のみ有効）"""
@@ -236,14 +302,21 @@ class DropZone(QWidget):
 
     def _clear_undo(self):
         self._undo_batch = None
+        self._open_target = None
         self.btn_undo.hide()
+        self.btn_open.hide()
 
     def _reset_label(self):
         self._reset_timer.stop()
         self._clear_undo()
+        self._hover = None
+        self._paint_boxes()
         self.setStyleSheet(self._idle)
         self.label.setText(IDLE_TEXT)
         self.label.setToolTip("")
+        if self._auto_shown:  # 「送る」のために一時表示していたら元どおり隠す
+            self._auto_shown = False
+            self.hide()
 
     # ---------- ウィンドウのドラッグ移動 ----------
     def mousePressEvent(self, e):

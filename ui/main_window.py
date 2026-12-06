@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """① メインウィンドウ（サイドバー＋3ページ構成）"""
 import os
+import subprocess
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -301,6 +302,20 @@ class MainWindow(QMainWindow):
         rowT.addStretch()
         layout.addLayout(rowT)
 
+        rowS = QHBoxLayout()
+        rowS.addWidget(QLabel("エクスプローラの右クリック「送る」:"))
+        btn_sadd = QPushButton("メニューに追加")
+        btn_sadd.setToolTip("「SiteSorter で仕分け／提出／受領」を右クリック →「送る」に追加します。"
+                            "EXE の場所を変えたら追加し直してください。")
+        btn_sadd.clicked.connect(self._install_sendto)
+        btn_sdel = QPushButton("メニューから外す")
+        btn_sdel.clicked.connect(self._uninstall_sendto)
+        for b in (btn_sadd, btn_sdel):
+            b.setEnabled(os.name == "nt")
+            rowS.addWidget(b)
+        rowS.addStretch()
+        layout.addLayout(rowS)
+
         layout.addWidget(QLabel("新規現場の雛形ファイル（テンプレート）:"))
         self.tpl_table = QTableWidget(0, 2)
         self.tpl_table.setHorizontalHeaderLabels(["雛形ファイル", "配置先フォルダ"])
@@ -324,7 +339,7 @@ class MainWindow(QMainWindow):
         rowP.addStretch()
         layout.addLayout(rowP)
 
-        layout.addWidget(QLabel("仕分けルール（優先順位: トグル → キーワード → 拡張子 → 90_その他）:"))
+        layout.addWidget(QLabel("仕分けルール（優先順位: 提出/受領 → 学習ルール → キーワード → 拡張子 → 90_その他）:"))
         self.rules_table = QTableWidget(0, 3)
         self.rules_table.setHorizontalHeaderLabels(["フォルダ", "対象拡張子", "キーワード"])
         self.rules_table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -338,7 +353,7 @@ class MainWindow(QMainWindow):
         t = self.rules_table
         photo = rules.photo_dir()
         folders = sorted(set(rules.FOLDERS) | set(rules.KEYWORDS))
-        t.setRowCount(len(folders) + 2)
+        t.setRowCount(len(folders) + 2 + len(rules.LEARNED))
         for i, folder in enumerate(folders):
             exts = " ".join(sorted(rules.FOLDERS.get(folder, set())))
             if folder == photo:
@@ -353,6 +368,10 @@ class MainWindow(QMainWindow):
         t.setItem(len(folders) + 1, 0, QTableWidgetItem(rules.OTHERS))
         t.setItem(len(folders) + 1, 1, QTableWidgetItem("上記以外すべて"))
         t.setItem(len(folders) + 1, 2, QTableWidgetItem("-"))
+        for i, r in enumerate(rules.LEARNED, start=len(folders) + 2):
+            t.setItem(i, 0, QTableWidgetItem(r["folder"]))
+            t.setItem(i, 1, QTableWidgetItem(f"学習ルール {r['ext'] or '（全種類）'}"))
+            t.setItem(i, 2, QTableWidgetItem(r["keyword"]))
         t.resizeColumnsToContents()
 
     # ================= 動作 =================
@@ -380,6 +399,27 @@ class MainWindow(QMainWindow):
                     self.log(f"[注意] 新しいフォルダを作れませんでした: {e}")
             self.log("仕分けルールを更新しました (rules.json)")
             self.refresh_inbox()
+
+    def _install_sendto(self):
+        from config import resource_path
+        from ui.sendto import install_sendto
+        ico = resource_path(os.path.join("assets", "app.ico"))
+        try:
+            made = install_sendto(ico if os.path.exists(ico) else "")
+        except (OSError, subprocess.SubprocessError) as e:
+            QMessageBox.warning(self, "SiteSorter", f"「送る」メニューに追加できませんでした:\n{e}")
+            return
+        self.log(f"右クリック「送る」に {len(made)} 項目を追加しました"
+                 "（ファイルを選んで右クリック →「送る」→「SiteSorter で…」）")
+
+    def _uninstall_sendto(self):
+        from ui.sendto import uninstall_sendto
+        try:
+            n = uninstall_sendto()
+        except OSError as e:
+            QMessageBox.warning(self, "SiteSorter", f"外せませんでした:\n{e}")
+            return
+        self.log(f"右クリック「送る」から {n} 項目を外しました")
 
     def _reset_zone(self):
         if self.zone:

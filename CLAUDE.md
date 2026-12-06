@@ -25,7 +25,7 @@ venv\Scripts\pythonw.exe main.py
 python test_core.py       # コアエンジンテスト（分類・履歴・アンドゥ・EXIF）
 python test_phase_d.py    # Phase D 機能テスト
 python test_phase_e.py    # Phase E 機能テスト
-python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録）。画面なし環境は QT_QPA_PLATFORM=offscreen
+python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録・学習・「送る」）。画面なし環境は QT_QPA_PLATFORM=offscreen
 ```
 
 **EXE ビルド:**
@@ -51,7 +51,8 @@ ui/
   main_window.py     # 3ページサイドバー: ダッシュボード／履歴／設定（663行）
   drop_zone.py       # 常時前面表示のドラッグ＆ドロップウィジェット
   theme.py           # Earth・Night テーマ定義
-  dialogs.py         # 確認ダイアログ
+  dialogs.py         # 確認ダイアログ（複数マッチ・zip・フォルダ・学習の確認）
+  sendto.py          # 右クリック「送る」: 起動引数・起動中インスタンスへの受け渡し（QLocalServer）・ショートカット作成
   archive_dialog.py  # 旧バージョンアーカイブ UI
   retry_dialog.py    # 失敗・ロックファイルのリトライ UI
   rule_editor.py     # ソートルール編集 GUI（JSON バックエンド）
@@ -66,17 +67,28 @@ ui/
 4. 操作を1バッチエントリとして `history.json` に記録
 
 **ドラッグ＆ドロップ（DropZone）:**
+0. 落とした場所でモードが決まる（`DropZone.mode_at()`）: 上の大きな枠＝通常、下の「提出」「受領」枠＝そのモード。トグルボタンは廃止
 1. `organizer.ingest_drop(base, paths, toggle)` — ファイルを即時分類・移動
 2. トグルモードで移動先が変わる: `None` = 通常分類、`submit` = 11 または 10、`receive` = 12。フォルダ（トグルなし）は `resolver("folder")` で `expand`（直下を個別仕分け）/ `keep`（丸ごと Inbox）/ `others`（丸ごと 90_その他）/ `None`（キャンセル）
 3. ロック中・書き込み中ファイルは理由をログに残してスキップ
-4. 結果（`summarize_ops()` による移動先フォルダ別の件数・未処理件数）をドロップゾーンに表示し、表示中は「元に戻す」/ Ctrl+Z で `History.undo_batch()` によりそのドロップのバッチだけを取り消す（バッチIDは `_batch_id()` でマイクロ秒単位）
+4. 結果（`summarize_ops()` による移動先フォルダ別の件数・未処理件数）をドロップゾーンに表示し、表示中は「元に戻す」/ Ctrl+Z で `History.undo_batch()` によりそのドロップのバッチだけを取り消す（バッチIDは `_batch_id()` でマイクロ秒単位）。「開く」はいちばん多く入ったフォルダを開く（`open_target()` → `reveal()`。Windows はファイルを選択した状態）
+
+**右クリック「送る」（ui/sendto.py）:**
+1. 設定画面のボタンで `%APPDATA%\Microsoft\Windows\SendTo` に「SiteSorter で仕分け／提出／受領」のショートカットを作る（PowerShell + WScript.Shell）
+2. ショートカットは `SiteSorter.exe --sendto normal|submit|receive ファイル…` で起動。既に起動中なら（ロック取得失敗）、`QLocalServer`（同じユーザーのみ）経由で起動中のインスタンスに渡して終了する
+3. 受け取った側は `DropZone.receive_paths()` でドロップと同じ流れで処理（ゾーンを隠していれば結果表示の間だけ表示）
+
+**学習ルール（rules.LEARNED）:**
+- 確認画面（複数該当・zip）で移動先を選んだ直後に「次回から自動で仕分けますか？」と尋ね、「覚える」なら {キーワード, 拡張子, 移動先} を rules.json の `learned` に保存（`rules.learn()`）。キーワード候補は `rules.suggest_keyword()`（前後の日付・番号・版数を除く）
+- ルール編集の「学習ルール」タブで変更・削除できる。Inbox・11_図面_提出済・99_Archive・現場外は移動先にできない
 
 **分類優先順位（高 → 低）:**
 1. トグルモード上書き（submit → フォルダ 11 または 10、receive → 12）
-2. キーワードマッチ（ファイル名に設定キーワードを含む）
-3. 拡張子マッチ（フォルダの拡張子リストに一致）
-4. デフォルト → `90_その他`
-5. 複数マッチ・zip → ユーザー判断が必要
+2. 学習ルール（確認画面での選択を覚えたもの。キーワード＋拡張子、大文字小文字は区別しない）
+3. キーワードマッチ（ファイル名に設定キーワードを含む）
+4. 拡張子マッチ（フォルダの拡張子リストに一致）
+5. デフォルト → `90_その他`
+6. 複数マッチ・zip → ユーザー判断が必要
 
 ### 標準フォルダ構成（v2）
 
