@@ -64,7 +64,7 @@ def load_settings() -> dict:
     try:
         with open(SETTINGS_PATH, encoding="utf-8") as f:
             data = json.load(f)
-    except json.JSONDecodeError as e:
+    except ValueError as e:  # JSON の破損・文字コードの破損（UnicodeDecodeError）
         warnings.warn(
             "settings.json が破損しています（デフォルト設定で起動）: %s" % e, UserWarning)
         data = {}

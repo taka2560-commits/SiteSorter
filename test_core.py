@@ -1018,6 +1018,103 @@ check("最新の処理は上限より多くても丸ごと残す",
 hist_mod.MAX_OPS = real_max
 shutil.rmtree(site41)
 
+print("[42] 総点検: 元に戻すときに編集した内容を消さない・履歴を失わない")
+import subprocess
+import time
+import zipfile
+from core import submit as submit_mod, unzip as unzip_mod
+from core.organizer import archive_files as archive42, ingest_drop as ingest42
+root42 = tempfile.mkdtemp(prefix="chk42_")
+site42 = os.path.join(root42, "現場"); ensure_structure(site42)
+def put42(name, data=b"x"):
+    fp = os.path.join(root42, "元", name)
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    with open(fp, "wb") as f:
+        f.write(data)
+    os.utime(fp, (1.6e9, 1.6e9))
+    return fp
+def edit42(fp, data):
+    with open(fp, "wb") as f:
+        f.write(data)
+    later = time.time() + 60  # 操作のしばらく後に保存した状態
+    os.utime(fp, (later, later))
+h42 = History(os.path.join(root42, "h.json"))
+h42.record(ingest42(site42, [put42("編集.dwg")], toggle="submit"))
+work42, sub42 = h42.ops[-1]["dst"], h42.ops[-1]["dst2"]
+edit42(work42, b"edited")
+logs42 = []
+n42 = h42.undo_last(logs42.append)
+check("提出を戻しても、コピー後に編集した図面は残す（未編集の方は消す）",
+      os.path.exists(work42) and not os.path.exists(sub42)
+      and n42 == 0 and any("編集.dwg" in m and "残しました" in m for m in logs42))
+future42 = put42("未来.dwg")
+os.utime(future42, (time.time() + 9999, time.time() + 9999))
+h42.record(ingest42(site42, [future42], toggle="submit"))
+check("元の日時が未来でも、編集していなければ消す",
+      h42.undo_last() == 1 and not os.path.exists(os.path.join(site42, rules.WORK_DIR, "未来.dwg")))
+
+h42.record(ingest42(site42, [put42("後で移動.dwg")], toggle="submit"))
+b42 = h42.ops[-1]["batch"]
+h42.record(archive42(site42, [h42.ops[-1]["dst"]]))
+check("提出のコピーを別の処理で動かしていたら検知する",
+      h42.moved_on_by(b42) == h42.ops[-1]["batch"])
+
+if os.name == "nt":
+    free42 = next(d for d in "QZYXWVU" if not os.path.exists(d + ":\\"))
+    h42.record([{"op": "move", "src": put42("q.dwg"), "dst": free42 + ":\\現場\\q.dwg",
+                 "time": "2026-01-01T00:00:00", "batch": "offline"}])
+    check("ドライブ未接続のときは履歴から外さない",
+          h42.undo_last(logs42.append) == 0 and h42.ops[-1]["batch"] == "offline"
+          and "接続できません" in logs42[-1])
+
+zip42 = os.path.join(site42, rules.RECEIVE_DIR, "受領.zip")
+with zipfile.ZipFile(zip42, "w") as zf:
+    zf.writestr("d/編集.txt", "AAAA"); zf.writestr("d/そのまま.txt", "AAAA")
+op42 = unzip_mod.extract_zip(site42, zip42, "b")
+edit42(os.path.join(op42["dst"], "編集.txt"), b"BBBB")
+unzip_mod.undo_extract(op42)
+check("展開を戻しても、同じサイズで編集したファイルは残す",
+      os.listdir(op42["dst"]) == ["編集.txt"])
+
+folder42, _, _ = submit_mod.create_package(
+    site42, [put42(submit_mod.LIST_NAME, b"customer")], make_zip=False)
+with open(os.path.join(folder42, submit_mod.LIST_NAME), "rb") as f:
+    kept42 = f.read()
+check("提出物が「提出一覧.csv」でも上書きしない",
+      kept42 == b"customer" and len(os.listdir(folder42)) == 2)
+
+print("[43] 総点検: 壊れた設定・ルール・履歴")
+app42 = os.path.join(root42, "appdata")
+data42 = os.path.join(app42, "SiteSorter") if os.name == "nt" \
+    else os.path.join(app42, ".config", "SiteSorter")
+os.makedirs(data42)
+with open(os.path.join(data42, "settings.json"), "wb") as f:
+    f.write('{"theme": "現場"}'.encode("cp932"))
+r42 = subprocess.run(
+    [sys.executable, "-W", "ignore", "-c",
+     "import config; print(config.load_settings()['theme'])"],
+    env=dict(os.environ, APPDATA=app42, HOME=app42), capture_output=True, text=True,
+    cwd=os.path.dirname(os.path.abspath(__file__)))
+check("文字化けした settings.json でも起動でき、控えを残す",
+      r42.stdout.strip() == "earth" and "settings.json.broken" in os.listdir(data42))
+for label, text in (("途中で切れた", '{"folders": {"50_独自": [".abc"]'), ("形式が違う", '["50_独自"]')):
+    with open(rules.RULES_PATH, "w", encoding="utf-8") as f:
+        f.write(text)
+    rules.load_rules()
+    err42 = rules.LOAD_ERROR
+    rules.learn("契約図", ".pdf", rules.OTHERS)
+    with open(rules.RULES_PATH + ".broken", encoding="utf-8") as f:
+        check(f"壊れた rules.json（{label}）は控えを残して知らせる", err42 and f.read() == text)
+    os.remove(rules.RULES_PATH); os.remove(rules.RULES_PATH + ".broken")
+rules.load_rules()
+check("rules.json が無いだけなら警告しない", rules.LOAD_ERROR == "")
+hp42 = os.path.join(root42, "broken.json")
+with open(hp42, "w") as f:
+    f.write('[{"op": "mo')
+check("壊れた history.json も控えを残す",
+      History(hp42).ops == [] and os.path.exists(hp42 + ".broken"))
+shutil.rmtree(root42, ignore_errors=True)
+
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

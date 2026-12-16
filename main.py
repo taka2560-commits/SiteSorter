@@ -10,6 +10,7 @@ from PySide6.QtCore import QLockFile, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+import rules
 from config import DATA_DIR, load_settings, resource_path
 
 ERROR_LOG = os.path.join(DATA_DIR, "error.log")
@@ -150,6 +151,8 @@ def main(argv=None):
     window = MainWindow(settings)
     for w in caught:  # 設定ファイル破損などの警告を画面に出す（EXEではコンソールが無い）
         window.log(f"[注意] {w.message}")
+    if rules.LOAD_ERROR:
+        window.log(f"[注意] {rules.LOAD_ERROR}")
     zone = DropZone(settings, window)
     window.attach_zone(zone)
     tray = make_tray(app, window, zone)

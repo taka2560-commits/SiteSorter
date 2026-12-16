@@ -186,7 +186,25 @@ check("「再起動して更新」で終了に進む", len(quits) == 1 and u.res
 QApplication.exit, QMessageBox.information = real_exit, real_info
 u.restart = False
 app_main.finish_update(u)
+check("適用した版を覚え、その版より古い版で起動したら分かる",
+      up.rolled_back_from() == "99.0.0")
 check("終了時に差し替わる", read(exe) == NEW)
+publish("99.0.0", NEW)
+ur = up.Updater(app, exe=exe, base_url=BASE)
+ur._first_check()
+check("手動で前の版に戻したら、同じ版には自動で更新しない",
+      wait_for(lambda: ur.state == "skipped") and not ur.ready)
+ur.check(manual=True)
+check("「更新を確認」を押せば入れ直せる", wait_for(lambda: ur.state == "ready"))
+ur.ready = None
+publish("99.0.1", NEW)
+ur.check()
+check("さらに新しい版が出たら自動で更新する",
+      wait_for(lambda: ur.state == "ready") and ur.ready[1]["version"] == "99.0.1")
+with open(up.APPLIED_PATH, "w") as f:
+    f.write('{"version": "%s"}' % VERSION)
+check("更新が済んでいれば記録を消す",
+      up.rolled_back_from() == "" and not os.path.exists(up.APPLIED_PATH))
 u2 = up.Updater(app, exe=exe, base_url="http://127.0.0.1:1")
 u2.check()
 check("オフラインでも落ちず、エラー表示だけ", wait_for(lambda: u2.state == "error", 30))

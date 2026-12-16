@@ -118,6 +118,25 @@ def _is_readonly(path: str) -> bool:
         return False
 
 
+def edited_since(path: str, op: dict) -> bool:
+    """操作 op で作ったファイルが、そのあと編集されたか（元に戻すときに消してはいけないか）。
+
+    コピー・展開では元の更新日時を引き継ぐので、操作の時刻より新しければ編集されている。
+    """
+    try:
+        done = datetime.fromisoformat(str(op.get("time"))).timestamp()
+        st = os.stat(path)
+    except (ValueError, OSError, OverflowError):
+        return False
+    if st.st_mtime <= done + 2:  # 記録は秒単位なので余裕をみる
+        return False
+    try:  # 元のファイルの日時が未来（PCの時計のずれ）なだけなら編集ではない
+        src = os.stat(op.get("src") or "")
+        return (src.st_size, src.st_mtime_ns) != (st.st_size, st.st_mtime_ns)
+    except OSError:
+        return True
+
+
 def _remove_file(path: str) -> None:
     """ファイル削除（Windows の読み取り専用属性は外してから消す）"""
     try:

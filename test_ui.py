@@ -488,6 +488,77 @@ QMessageBox.information, QMessageBox.question, QMessageBox.warning = saved
 mw_ux.wait_for_worker()
 shutil.rmtree(root_ux, ignore_errors=True)
 
+print("[点検] 現場の切り替え・終了・現場が見つからなくなったとき")
+from PySide6.QtCore import QTimer
+import ui.main_window as mw_mod
+from core import capacity
+root_ck = tempfile.mkdtemp(prefix="ui_ck_")
+site_a, site_b, site_c = (os.path.join(root_ck, n) for n in ("A", "B", "C"))
+for s in (site_a, site_b, site_c):
+    os.makedirs(s)
+
+class FakeRetry:  # 全項目にチェックして「再試行」を押したことにする
+    def __init__(self, _parent, items):
+        self.items = list(items)
+    def exec(self):
+        return True
+    def selected(self):
+        return self.items
+real_retry, mw_mod.RetryDialog = mw_mod.RetryDialog, FakeRetry
+mw_ck = MainWindow({"site_folder": site_a})
+mw_ck.history = History(os.path.join(root_ck, "h.json"))
+locked = put(os.path.join(site_a, rules.INBOX), "ロック.dwg")
+mw_ck.add_retry_items([{"path": locked, "toggle": None, "reason": "ロック中"}], site_a)
+mw_ck._set_folder(site_b)
+mw_ck._open_retry()
+check("現場を切り替えた後の再試行は、元の現場で仕分ける",
+      os.path.exists(os.path.join(site_a, rules.WORK_DIR, "ロック.dwg"))
+      and os.listdir(os.path.join(site_b, rules.WORK_DIR)) == [])
+
+real_calc = capacity.calc
+capacity.calc = lambda b: (time.sleep(0.3), real_calc(b))[1]
+mw_ck._set_folder(site_a)
+mw_ck._set_folder(site_b)
+wait(1500)
+check("計算中に現場を切り替えても、容量表示が「計算中…」のまま残らない",
+      "計算中" not in mw_ck.cap_bar.format()
+      and site_b in mw_ck.settings.get("capacity_cache", {}))
+capacity.calc = real_calc
+
+mw_ck._set_folder(site_c)
+mw_ck.cap_worker.wait()
+os.rename(site_c, site_c + "_改名")
+src_ck = put(os.path.join(root_ck, "元"), "x.dwg")
+mw_ck._stock_to_inbox([src_ck])
+mw_ck.add_retry_items([{"path": src_ck, "toggle": None, "reason": ""}], site_c)
+mw_ck._open_retry()
+check("起動中に見つからなくなった現場は、仮置き・再試行で作り直さない",
+      not os.path.exists(site_c) and os.path.exists(src_ck)
+      and mw_ck.guide.isVisibleTo(mw_ck) and len(mw_ck.retry_items) == 1)
+mw_mod.RetryDialog = real_retry
+
+mw_ck._set_folder(site_b)
+inbox_b = os.path.join(site_b, rules.INBOX)
+for i in range(30):
+    put(inbox_b, f"n{i}.dwg")
+make_zip(os.path.join(inbox_b, "支給資料.zip"), [("d/a.txt", b"x")])
+real_q = QMessageBox.question
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+app.aboutToQuit.connect(mw_ck.wait_for_worker)
+QTimer.singleShot(0, lambda: (mw_ck._run(), app.exit()))  # 仕分けを始めた直後に終了
+app.exec()
+app.aboutToQuit.disconnect(mw_ck.wait_for_worker)
+QMessageBox.question = real_q
+saved_ck = History(os.path.join(root_ck, "h.json"))
+last_ck = saved_ck.batches()[0][1]
+check("仕分け中に終了しても、動かした分（zip 展開を含む）が履歴に残る",
+      len([o for o in last_ck if o["op"] == "move"]) == 31
+      and [o["op"] for o in last_ck].count("extract") == 1)
+saved_ck.undo_last()
+check("次に起動したとき、すべて元に戻せる",
+      len([f for f in os.listdir(inbox_b)]) == 31)
+shutil.rmtree(root_ck, ignore_errors=True)
+
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")
 sys.exit(1 if ng else 0)

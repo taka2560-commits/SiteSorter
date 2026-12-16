@@ -103,7 +103,7 @@ ui/
 **自動更新（core/updater.py）:**
 1. `Updater` が起動10秒後と6時間ごとに GitHub Releases の `latest.json` を daemon スレッドで読み、新しければ EXE を `%APPDATA%\SiteSorter\update` に取得して sha512 を照合する。EXE で動いているとき（`sys.frozen`）だけ働く
 2. 準備ができると `MainWindow.update_banner` とトレイで通知。「再起動して更新」または通常の終了で、`main.finish_update()` が `app.exec()` のあと（ワーカー完了後・ロックを持ったまま）に差し替える
-3. `replace_exe()` は同じフォルダへコピー → 照合 → 今の EXE を `.old` に改名 → 新しい EXE を置く。失敗したら元に戻す。`.old` は次の版が起動して10秒後に消す
+3. `replace_exe()` は同じフォルダへコピー → 照合 → 今の EXE を `.old` に改名 → 新しい EXE を置く。失敗したら元に戻す。`.old` は次の版が起動して10秒後に消す。差し替えた版は `applied.json` に記録し、手動で前の版に戻したときは同じ版へ自動更新しない
 4. 公開は `.github/workflows/release.yml`（手動実行・main のみ・同じ版は公開不可）。`latest.json` の形式やファイル名 `SiteSorter.exe` を変えると、配布済みのアプリが更新できなくなる
 
 **学習ルール（rules.LEARNED）:**
@@ -157,8 +157,11 @@ JSON 読み込みの最大ファイルサイズ: **10 MB**（メモリ枯渇防�
 - 現場フォルダそのもの・その親・構成フォルダ（`rules.all_dirs()`）は `is_protected()` でドロップ・仮置きの対象外（移動すると現場の構成が崩れる）
 - ルールのフォルダ名は `rules.valid_folder_name()` で現場内の相対パスに限る（絶対パス・`..` 不可）。`ensure_structure()` も現場外には作らない
 - 移動は失敗時に中途半端な状態を残さない: 別ドライブ移動で元を消せなければコピーを消す（`move_file`）、フォルダのコピー失敗時は途中のコピーを消す（`move_tree`）、提出の2箇所目のコピー失敗時は1箇所目を消す
+- 元に戻すとき、コピー・展開の後に編集されたファイルは消さない（`organizer.edited_since()`。更新日時が操作の時刻より新しいもの）。ドライブ未接続の操作は履歴に残す
+- 終了時は `MainWindow.wait_for_worker()` がワーカーを待ち、完了通知まで受け取って履歴に記録する（待つだけだと記録されない）
+- スキップ項目（`retry_items`）は元の現場 `base` を持ち、再試行はその現場で行う
 - 元に戻せなかった操作（使用中など）は履歴に残して再試行可能にする。移動先が消えている操作だけ履歴から外す（`History._undo_ops`）
-- settings.json / rules.json / history.json は `config.write_json_atomic()`（一時ファイル → 置き換え）で保存する。読めなかった settings.json は `.broken` に退避
+- settings.json / rules.json / history.json は `config.write_json_atomic()`（一時ファイル → 置き換え）で保存する。読めなかったファイルは `.broken` に控えを残す
 - zip の展開は展開先の外に書かない（`../`・絶対パス・ドライブ指定の項目は飛ばす）。パスワード付き・壊れた zip・空き容量不足・申告より大きい中身は展開せず、途中まで展開した分は消す。Shift_JIS のファイル名（UTF-8 フラグ無し）は cp932 で読み直す
 - アプリの終了は `QApplication.exit()` を使う。`quit()` は、×で隠れるだけのメイン画面（`closeEvent` が ignore）が開いていると取り消されることがある
 - 更新ファイルは sha512 の照合に通ったものだけを使い、差し替え直前にも照合する。仕分け・展開の途中は再起動しない
