@@ -396,6 +396,98 @@ w18.run()  # スレッドを起こさず同期実行
 check("進捗の通知は % が変わったときだけ（1500ファイルでも最大101回）",
       0 < len(emitted) <= 101 and emitted[-1] == 100)
 
+print("[UX] 仕分け先の予告・履歴の個別Undo・初回案内")
+from core.organizer import organize, preview_dest, send_to_inbox
+from core.history import History
+from ui.main_window import locate, site_label
+root_ux = tempfile.mkdtemp(prefix="ui_ux_")
+site_ux = os.path.join(root_ux, "A現場")
+os.makedirs(site_ux)
+mw_ux = MainWindow({"site_folder": ""})
+check("現場が未設定なら案内を出し、作業欄と現場用ボタンは使えない",
+      mw_ux.guide.isVisibleTo(mw_ux) and not mw_ux.work_area.isVisibleTo(mw_ux)
+      and not any(b.isEnabled() for b in mw_ux._site_buttons)
+      and not mw_ux.drop_frame.isEnabled())
+mw_ux._set_folder(site_ux)
+check("現場を選ぶと作業欄に切り替わる",
+      not mw_ux.guide.isVisibleTo(mw_ux) and mw_ux.work_area.isVisibleTo(mw_ux)
+      and all(b.isEnabled() for b in mw_ux._site_buttons))
+check("選択欄は現場名が先頭・中身はフルパス",
+      mw_ux.site_combo.itemText(0).startswith("A現場")
+      and mw_ux.site_combo.itemData(0) == site_ux)
+site_ux2 = os.path.join(root_ux, "B現場"); os.makedirs(site_ux2)
+mw_ux._set_folder(site_ux2)
+mw_ux.site_combo.activated.emit(1)
+check("選択欄から現場を切り替えられる", mw_ux.settings["site_folder"] == site_ux)
+missing = os.path.join(root_ux, "無い現場")
+mw_ux._set_folder(missing)
+check("見つからない現場は案内にパスを出し、作り直さない",
+      mw_ux.guide.isVisibleTo(mw_ux) and missing in mw_ux.guide_text.text()
+      and mw_ux.btn_guide_retry.isVisibleTo(mw_ux) and not os.path.exists(missing))
+check("ドライブ直下でも表示が空にならない", site_label(os.path.abspath(os.sep)) != "")
+
+mw_ux._set_folder(site_ux)
+inbox_ux = os.path.join(site_ux, rules.INBOX)
+for n in ("x.dwg", "y.jpg", "z.zip", "w.unknown", "w.tmp"):
+    put(inbox_ux, n)
+os.makedirs(os.path.join(inbox_ux, "フォルダ"))
+mw_ux.refresh_inbox()
+tree = mw_ux.inbox_list
+rows = {tree.topLevelItem(i).text(0): tree.topLevelItem(i).text(1)
+        for i in range(tree.topLevelItemCount())}
+check("Inbox 一覧に仕分け先・要確認・対象外を出す",
+      rows["x.dwg"] == rules.WORK_DIR and rows["w.unknown"] == rules.OTHERS
+      and rows["y.jpg"].startswith(rules.photo_dir()) and rows["z.zip"].startswith("要確認")
+      and rows["w.tmp"].startswith("対象外") and rows["📁 フォルダ"].startswith("対象外")
+      and "要確認 1件" in mw_ux.inbox_label.text())
+ops_ux = organize(site_ux)
+check("予告どおりのフォルダに実際に仕分けられる",
+      len(ops_ux) == 3 and all(
+          op["dst"].startswith(os.path.join(site_ux, preview_dest(os.path.basename(op["src"]))[1]
+                                            .split(os.sep)[0]) + os.sep) for op in ops_ux))
+
+mw_ux.history = History(os.path.join(root_ux, "h.json"))
+src_ux = os.path.join(root_ux, "元")
+f1, f2 = put(src_ux, "仮置き.dwg"), put(src_ux, "別件.dwg")
+mw_ux.history.record(send_to_inbox(site_ux, [f1]))
+mw_ux.history.record(organize(site_ux))
+other = os.path.join(site_ux, rules.OTHERS); os.makedirs(other, exist_ok=True)
+moved2 = os.path.join(other, "別件.dwg"); os.rename(f2, moved2)
+mw_ux.history.record([{"op": "move", "src": f2, "dst": moved2,
+                       "time": "2026-01-02T03:04:05", "batch": "b_other"}])
+mw_ux._on_nav(1)
+h = mw_ux.hist_list
+check("履歴は処理ごとに1行・新しい順・直前の処理を選択済み",
+      h.topLevelItemCount() == 3 and h.topLevelItem(0).childCount() == 1
+      and h.currentItem() is h.topLevelItem(0) and h.topLevelItem(0).text(2) == "A現場")
+check("構成フォルダの外のパスでも履歴を表示できる", locate(f2)[0] == "" and locate("")[0] == "")
+infos, asks, warns = [], [], []
+saved = (QMessageBox.information, QMessageBox.question, QMessageBox.warning)
+QMessageBox.information = staticmethod(lambda *a, **k: infos.append(a))
+QMessageBox.question = staticmethod(lambda *a, **k: asks.append(a) or QMessageBox.Yes)
+QMessageBox.warning = staticmethod(lambda *a, **k: warns.append(a))
+h.setCurrentItem(h.topLevelItem(2))
+mw_ux._undo_selected()
+check("後の処理でさらに動かしたファイルの処理は戻さず、履歴も残す",
+      len(infos) == 1 and not asks and len(mw_ux.history.batches()) == 3)
+h.setCurrentItem(h.topLevelItem(1).child(0))  # ファイルの行を選んでも処理全体が対象
+mw_ux._undo_selected()
+check("途中の処理だけを確認のうえ戻せる（新しい処理は残る）",
+      len(asks) == 1 and os.path.exists(os.path.join(inbox_ux, "仮置き.dwg"))
+      and os.path.exists(moved2) and h.topLevelItemCount() == 2)
+h.setCurrentItem(h.topLevelItem(1))
+mw_ux._undo_selected()
+check("先の処理を戻せば、仮置きも元に戻せる", os.path.exists(f1) and not warns)
+os.remove(moved2)
+h.setCurrentItem(h.topLevelItem(0))
+mw_ux._undo_selected()
+check("戻せなかったときは理由を画面に出す", len(warns) == 1 and "別件.dwg" in warns[0][2])
+check("履歴が空なら戻すボタンは押せない",
+      h.topLevelItemCount() == 0 and not mw_ux.btn_undo2.isEnabled())
+QMessageBox.information, QMessageBox.question, QMessageBox.warning = saved
+mw_ux.wait_for_worker()
+shutil.rmtree(root_ux, ignore_errors=True)
+
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")
 sys.exit(1 if ng else 0)

@@ -40,7 +40,7 @@ QWidget {{
     font-family: "Yu Gothic UI", "Meiryo UI", sans-serif; font-size: 13px;
 }}
 QLabel {{ background: transparent; }}
-QLineEdit, QListWidget, QTableWidget, QComboBox, QPlainTextEdit {{
+QLineEdit, QListWidget, QTreeWidget, QTableWidget, QComboBox, QPlainTextEdit {{
     background: {surface}; border: 1px solid {border}; border-radius: 6px;
     padding: 4px 6px; selection-background-color: {primary};
 }}
@@ -100,6 +100,12 @@ QFrame#dropframe {{
 }}
 QFrame#dropframe[hot="true"] {{ border: 2px dashed {accent}; background: {surface2}; }}
 QFrame#dropframe:disabled {{ border: 2px dashed {border}; }}
+QTreeWidget::item {{ padding: 4px 0; }}
+QTreeWidget::item:selected {{ background: {primary}; color: {text}; }}
+QFrame#guide {{
+    background: {surface}; border: 1px solid {border}; border-radius: 12px;
+}}
+QLabel#guidetitle {{ font-size: 18px; font-weight: bold; }}
 QLabel#capwarn {{ color: {accent}; font-weight: bold; }}
 QMessageBox QLabel {{ color: {text}; }}
 """

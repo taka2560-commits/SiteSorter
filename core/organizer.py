@@ -400,6 +400,26 @@ def _dest_for(base, src, folder, photo, log_cb=None):
     return dst
 
 
+def preview_dest(name):
+    """Inbox 一覧に出す仕分け先の予告 → (種別, 表示文字列)。ファイルは開かない・動かさない
+
+    種別: "auto"（確認なしで仕分ける） / "ask"（実行時に移動先を尋ねる） / "skip"（対象外）
+    """
+    if is_transient(name):
+        return "skip", "対象外（一時ファイル）"
+    c = rules.classify(name)
+    if "multi" in c:
+        return "ask", "要確認: " + " / ".join(c["multi"])
+    if "zip" in c:
+        return "ask", "要確認: zip の移動先を選択"
+    folder = c["folder"]
+    if folder == rules.RECEIVE_DIR:
+        return "auto", os.path.join(folder, "%s_受領" % _today())
+    if folder == rules.photo_dir():
+        return "auto", os.path.join(folder, "（撮影日）")
+    return "auto", os.path.normpath(folder)
+
+
 def _resolve(src, resolver, log_cb):
     """classify結果のmulti/zipをresolverで解決。未解決はNone（スキップ）。"""
     name = os.path.basename(src)
