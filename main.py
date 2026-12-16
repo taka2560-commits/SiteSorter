@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from config import DATA_DIR, load_settings, resource_path
 
 ERROR_LOG = os.path.join(DATA_DIR, "error.log")
+from core.updater import Updater, relaunch
 from ui import theme
 from ui.drop_zone import DropZone
 from ui.main_window import MainWindow
@@ -32,7 +33,8 @@ def make_tray(app, window, zone) -> QSystemTrayIcon:
     act_reset.triggered.connect(zone.reset_position)
     menu.addSeparator()
     act_quit = menu.addAction("終了")
-    act_quit.triggered.connect(app.quit)
+    # quit() は、×で隠れるだけのメイン画面が開いていると取り消されることがある
+    act_quit.triggered.connect(lambda: QApplication.exit())
     tray.setContextMenu(menu)
     tray.activated.connect(
         lambda reason: (window.show(), window.raise_(), window.activateWindow())
@@ -42,6 +44,42 @@ def make_tray(app, window, zone) -> QSystemTrayIcon:
     return tray
 
 
+def log_error(text: str) -> None:
+    try:
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"--- {datetime.now().isoformat(timespec='seconds')}\n{text}\n")
+    except OSError:
+        pass
+
+
+def attach_updater(app, window, tray) -> Updater:
+    """自動更新: 状態を画面に出し、準備ができたらトレイから1回だけ知らせる"""
+    updater = Updater(app)
+    window.attach_updater(updater)
+    told = []
+
+    def notify():
+        if updater.ready and updater.ready[1]["version"] not in told:
+            told.append(updater.ready[1]["version"])
+            tray.showMessage("SiteSorter", f"v{told[-1]} の準備ができました。"
+                             "メイン画面の「再起動して更新」か、アプリの終了時に更新します。")
+    updater.changed.connect(notify)
+    tray.messageClicked.connect(
+        lambda: (window.show(), window.raise_(), window.activateWindow()))
+    updater.start()
+    return updater
+
+
+def finish_update(updater) -> None:
+    """終了直前: 取得済みの更新に差し替える（失敗しても今の版のまま終了・再起動する）"""
+    err = updater.apply()
+    if err:
+        log_error(f"更新できませんでした: {err}")
+        if updater.restart:
+            QMessageBox.warning(None, "SiteSorter",
+                                f"更新できませんでした。今の版のまま起動し直します。\n{err}")
+
+
 def install_excepthook(window_ref):
     """想定外のエラーを error.log とメイン画面のログに残す。
 
@@ -49,11 +87,7 @@ def install_excepthook(window_ref):
     """
     def hook(exc_type, exc, tb):
         text = "".join(traceback.format_exception(exc_type, exc, tb))
-        try:
-            with open(ERROR_LOG, "a", encoding="utf-8") as f:
-                f.write(f"--- {datetime.now().isoformat(timespec='seconds')}\n{text}")
-        except OSError:
-            pass
+        log_error(text.rstrip("\n"))
         win = window_ref()
         if win is not None:
             try:
@@ -118,7 +152,8 @@ def main(argv=None):
         window.log(f"[注意] {w.message}")
     zone = DropZone(settings, window)
     window.attach_zone(zone)
-    tray = make_tray(app, window, zone)  # noqa: F841
+    tray = make_tray(app, window, zone)
+    updater = attach_updater(app, window, tray)
     app.aboutToQuit.connect(window.wait_for_worker)
 
     server.received.disconnect()
@@ -133,7 +168,12 @@ def main(argv=None):
     if settings.get("drop_zone_visible", True):
         zone.show()
     code = app.exec()
+    server.server.close()
+    tray.hide()
+    finish_update(updater)  # 差し替え中に次の起動と重ならないよう、ロックしたまま行う
     lock.unlock()
+    if updater.restart:
+        relaunch(updater.exe)
     return code
 
 

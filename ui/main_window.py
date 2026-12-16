@@ -28,6 +28,7 @@ from ui.archive_dialog import ArchiveDialog
 from ui.retry_dialog import RetryDialog
 from ui.rule_editor import RuleEditor
 from ui.theme import COLORS
+from version import VERSION
 
 try:
     import qtawesome as qta
@@ -115,6 +116,7 @@ class MainWindow(QMainWindow):
         self.cap_worker = None
         self.extract_workers = []  # 受領 zip の展開中ワーカー
         self.zone = None
+        self.updater = None
         self.retry_items = []
         self._archive_checked_paths: set = set()
         self.setWindowTitle("SiteSorter - 現場フォルダ自動整理")
@@ -135,7 +137,11 @@ class MainWindow(QMainWindow):
     # ================= UI構築 =================
     def _build_ui(self):
         root = QWidget()
-        hbox = QHBoxLayout(root)
+        vbox = QVBoxLayout(root)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+        hbox = QHBoxLayout()
+        vbox.addLayout(hbox, 1)
         hbox.setContentsMargins(0, 0, 0, 0)
         hbox.setSpacing(0)
 
@@ -154,11 +160,55 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._page_history())
         self.stack.addWidget(self._page_settings())
         hbox.addWidget(self.stack, 1)
+        vbox.addWidget(self._update_banner())
 
         self.nav.currentRowChanged.connect(self._on_nav)
         self.nav.setCurrentRow(0)
         self.setCentralWidget(root)
         self._update_buttons()
+
+    # ---------- 自動更新 ----------
+    def _update_banner(self) -> QFrame:
+        """更新の準備ができたときだけ、どのページでも画面の下に出す"""
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("updatebar")
+        row = QHBoxLayout(self.update_banner)
+        row.setContentsMargins(16, 8, 16, 8)
+        self.update_banner_label = QLabel("")
+        row.addWidget(self.update_banner_label, 1)
+        self.btn_update = QPushButton("再起動して更新")
+        self.btn_update.setObjectName("primary")
+        self.btn_update.clicked.connect(self._restart_to_update)
+        row.addWidget(self.btn_update)
+        self.update_banner.hide()
+        return self.update_banner
+
+    def attach_updater(self, updater) -> None:
+        self.updater = updater
+        updater.changed.connect(self._show_update_state)
+        self._show_update_state()
+
+    def _show_update_state(self):
+        u = self.updater
+        self.update_label.setText(u.text)
+        self.btn_check_update.setEnabled(
+            u.state not in ("off", "checking", "downloading"))
+        if u.ready:
+            self.update_banner_label.setText(
+                f"v{u.ready[1]['version']} の準備ができました（あとで終了したときにも更新されます）")
+        self.update_banner.setVisible(bool(u.ready))
+
+    def is_working(self) -> bool:
+        return self.is_extracting() or (self.worker is not None and self.worker.isRunning())
+
+    def _restart_to_update(self):
+        if self.is_working():
+            QMessageBox.information(self, "SiteSorter",
+                                    "仕分け・展開の途中です。終わってから更新してください。")
+            return
+        self.updater.restart = True
+        # quit() は、この画面が closeEvent を断ると取り消されるので使わない
+        QApplication.exit()  # 差し替えと再起動は main.py が終了直前に行う
 
     def _on_nav(self, row: int):
         self.stack.setCurrentIndex(row)
@@ -459,6 +509,16 @@ class MainWindow(QMainWindow):
         self.chk_extract.setChecked(bool(self.settings.get("auto_extract_zip", True)))
         self.chk_extract.toggled.connect(self._save_auto_extract)
         layout.addWidget(self.chk_extract)
+
+        rowU = QHBoxLayout()
+        rowU.addWidget(QLabel(f"バージョン: v{VERSION}"))
+        self.btn_check_update = QPushButton("更新を確認")
+        self.btn_check_update.clicked.connect(lambda: self.updater and self.updater.check())
+        rowU.addWidget(self.btn_check_update)
+        self.update_label = QLabel("")
+        self.update_label.setWordWrap(True)
+        rowU.addWidget(self.update_label, 1)
+        layout.addLayout(rowU)
 
         layout.addWidget(QLabel("新規現場の雛形ファイル（テンプレート）:"))
         self.tpl_table = QTableWidget(0, 2)
@@ -887,8 +947,7 @@ class MainWindow(QMainWindow):
         self.inbox_list.addTopLevelItem(it)
 
     def _update_buttons(self):
-        running = ((self.worker is not None and self.worker.isRunning())
-                   or self.is_extracting())
+        running = self.is_working()
         has_folder = bool(self.settings.get("site_folder"))
         self.btn_run.setEnabled(has_folder and not running)
         can = self.history.can_undo() and not running

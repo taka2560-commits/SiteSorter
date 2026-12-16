@@ -5,6 +5,7 @@ name: Build EXE
 on:
   push:
   workflow_dispatch:
+  workflow_call:  # Release ワークフローからも使う
 
 jobs:
   build:
@@ -30,6 +31,7 @@ jobs:
           python test_phase_d.py
           python test_phase_e.py
           python test_ui.py
+          python test_update.py
 
       - name: Build
         run: >

@@ -105,6 +105,7 @@ QTreeWidget::item:selected {{ background: {primary}; color: {text}; }}
 QFrame#guide {{
     background: {surface}; border: 1px solid {border}; border-radius: 12px;
 }}
+QFrame#updatebar {{ background: {surface}; border-top: 2px solid {accent}; }}
 QLabel#guidetitle {{ font-size: 18px; font-weight: bold; }}
 QLabel#capwarn {{ color: {accent}; font-weight: bold; }}
 QMessageBox QLabel {{ color: {text}; }}
