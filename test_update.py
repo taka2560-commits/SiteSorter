@@ -101,6 +101,15 @@ for label, bad in (("別のファイル名", {"file": "../evil.exe"}), ("ハッ�
     publish("99.0.0", NEW); put_manifest(**bad)
     check(f"不正な案内状は使わない: {label}", error_of(lambda: up.fetch_latest(BASE)) != "")
 
+import ssl
+import certifi
+ctx = up._ssl_context()
+check("証明書とホスト名を必ず確認し、同梱の証明書一覧も使う",
+      ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+      and ctx.verify_flags & ssl.VERIFY_X509_PARTIAL_CHAIN
+      and ctx.cert_store_stats()["x509_ca"] >= len(open(certifi.where(), encoding="utf-8").read()
+                                                  .split("BEGIN CERTIFICATE")) - 5)
+
 print("[2] 取得と照合")
 publish("99.0.0", NEW)
 d2 = os.path.join(root, "staged")
@@ -208,6 +217,9 @@ check("更新が済んでいれば記録を消す",
 u2 = up.Updater(app, exe=exe, base_url="http://127.0.0.1:1")
 u2.check()
 check("オフラインでも落ちず、エラー表示だけ", wait_for(lambda: u2.state == "error", 30))
+check("失敗したら6時間待たずに再試行する",
+      u2._retry.isActive() and u2._retry.interval() < up.INTERVAL_MS)
+u2._retry.stop()
 publish("99.0.0", NEW)
 u3 = up.Updater(app, exe=os.path.join(appdir, "無い", up.EXE_NAME), base_url=BASE)
 u3.check()

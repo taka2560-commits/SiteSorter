@@ -101,6 +101,7 @@ ui/
 - 現場が未設定・見つからないときは `work_area` を隠して案内（`guide`）を出す。切り替えは `refresh_inbox()`
 
 **自動更新（core/updater.py）:**
+0. 通信は `_ssl_context()` を使う（Windows の証明書＋同梱の certifi）。Windows の証明書だけだと、EXE の Python 3.12 では GitHub への接続が失敗することがある。更新まわりを変えたら、ソースからだけでなく EXE で GitHub につないで確認する
 1. `Updater` が起動10秒後と6時間ごとに GitHub Releases の `latest.json` を daemon スレッドで読み、新しければ EXE を `%APPDATA%\SiteSorter\update` に取得して sha512 を照合する。EXE で動いているとき（`sys.frozen`）だけ働く
 2. 準備ができると `MainWindow.update_banner` とトレイで通知。「再起動して更新」または通常の終了で、`main.finish_update()` が `app.exec()` のあと（ワーカー完了後・ロックを持ったまま）に差し替える
 3. `replace_exe()` は同じフォルダへコピー → 照合 → 今の EXE を `.old` に改名 → 新しい EXE を置く。失敗したら元に戻す。`.old` は次の版が起動して10秒後に消す。差し替えた版は `applied.json` に記録し、手動で前の版に戻したときは同じ版へ自動更新しない

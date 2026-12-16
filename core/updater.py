@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ UPDATE_DIR = os.path.join(DATA_DIR, "update")
 APPLIED_PATH = os.path.join(UPDATE_DIR, "applied.json")  # 最後に差し替えた版
 FIRST_CHECK_MS = 10 * 1000
 INTERVAL_MS = 6 * 60 * 60 * 1000
+RETRY_MS = 15 * 60 * 1000          # 確認に失敗したとき、次に試すまで
 TIMEOUT = 20                       # 通信が止まったとみなす秒数
 MAX_MANIFEST = 64 * 1024
 MAX_EXE = 500 * 1024 * 1024
@@ -43,10 +45,27 @@ def parse_version(text) -> tuple:
     return tuple(int(n) for n in text.split("."))
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """証明書の確認方法。Windows の証明書に加えて、同梱の certifi でも確認する。
+
+    Windows はルート証明書を必要になってから取り込むため、Windows の証明書だけだと
+    GitHub への接続が PC や接続先によって CERTIFICATE_VERIFY_FAILED になる。
+    Windows の証明書も使うのは、社内の通信検査（独自の証明書）がある環境のため。
+    """
+    ctx = ssl.create_default_context()
+    ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN  # Python 3.13 以降の既定と同じ
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except (ImportError, OSError):
+        pass  # ソースから起動していて未導入なら Windows の証明書だけで確認する
+    return ctx
+
+
 def _open(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": "SiteSorter",
                                                "Cache-Control": "no-cache"})
-    res = urllib.request.urlopen(req, timeout=TIMEOUT)
+    res = urllib.request.urlopen(req, timeout=TIMEOUT, context=_ssl_context())
     if url.startswith("https:") and not res.geturl().startswith("https:"):
         res.close()
         raise UpdateError("暗号化されていない配布元に転送されました")
@@ -224,6 +243,9 @@ class Updater(QObject):
         self._result.connect(self._on_result)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.check)
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.timeout.connect(self.check)
 
     def start(self):
         if self.exe:
@@ -239,6 +261,7 @@ class Updater(QObject):
         """manual: 画面の「更新を確認」から（前の版に戻していても取得する）"""
         if not self.exe or self._busy:
             return
+        self._retry.stop()
         self._busy = True
         self._manual = manual
         self._set("checking", "更新を確認しています…")
@@ -281,6 +304,8 @@ class Updater(QObject):
     def _on_result(self, state, text, ready):
         if state != "downloading":
             self._busy = False
+        if state == "error":  # 一時的な通信の失敗で、次の確認まで6時間待たない
+            self._retry.start(RETRY_MS)
         if ready:
             self.ready = ready
         elif self.ready and state in ("error", "manual"):
