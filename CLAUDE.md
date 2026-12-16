@@ -25,6 +25,7 @@ venv\Scripts\pythonw.exe main.py
 python test_core.py       # コアエンジンテスト（分類・履歴・アンドゥ・EXIF）
 python test_phase_d.py    # Phase D 機能テスト
 python test_phase_e.py    # Phase E 機能テスト
+python test_update.py     # 自動更新（手元のHTTPサーバーを配布元に見立てる）
 python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録・学習・「送る」・zip展開・提出パッケージ）。画面なし環境は QT_QPA_PLATFORM=offscreen
 ```
 
@@ -40,14 +41,17 @@ build.bat          # dist\SiteSorter.exe を生成（--onefile --noconsole）
 ```
 main.py              # エントリポイント: QApplication・トレイ・MainWindow・DropZone
 config.py            # 設定の読み書き・旧 APPDATA パスからの自動マイグレーション
+version.py           # アプリの版番号（配布のたびに上げる）
+make_latest.py       # 配布用の案内状 latest.json を作る（Release ワークフロー用）
 rules.py             # ルールの読み書き・v1→v2 自動マイグレーション・フォルダ定義
 core/
   organizer.py       # ファイル分類＋移動エンジン（539行）
-  history.py         # アンドゥスタック（最大50件・バッチ単位）
+  history.py         # アンドゥスタック（最大50バッチ）
   capacity.py        # ディスク容量計算（キャッシュあり）
   worker.py          # 非同期処理用 QThread ワーカー（一括仕分け・容量計算・zip 展開）
   unzip.py           # 受領 zip の自動展開と、その取り消し
   submit.py          # 提出パッケージ（コピー＋提出一覧CSV＋zip）の作成
+  updater.py         # 自動更新（確認・取得・EXE の差し替え）
   versions.py        # 旧バージョンサフィックス検出（正規表現）
 ui/
   main_window.py     # 3ページサイドバー: ダッシュボード／履歴／設定（663行）
@@ -91,6 +95,17 @@ ui/
 - 選んだファイルを `11_図面_提出済/<日付>_提出_<件名>/` にコピーし、`提出一覧.csv`（UTF-8 BOM・上に提出日/提出先/件名/備考）と同名の zip を作る。元のファイルは動かさない
 - 操作は create（フォルダ・一覧・zip）と copy で記録し、元に戻すとすべて消える。途中で失敗したら作りかけを消す
 
+**メイン画面（ui/main_window.py）:**
+- Inbox 一覧の「仕分け先（予定）」は `organizer.preview_dest()`（ファイルは開かない。auto / ask=要確認 / skip=対象外）。`_dest_for()` の仕分け先を変えたらこちらも合わせる
+- 履歴は `History.batches()` で1回の処理ごとに表示し、選んだ処理を `undo_batch()` で戻す。戻す前に `History.moved_on_by()` で、別の処理がさらに動かしたファイルでないか確かめる（先に戻すと移動先に無く、履歴から外れてしまうため）
+- 現場が未設定・見つからないときは `work_area` を隠して案内（`guide`）を出す。切り替えは `refresh_inbox()`
+
+**自動更新（core/updater.py）:**
+1. `Updater` が起動10秒後と6時間ごとに GitHub Releases の `latest.json` を daemon スレッドで読み、新しければ EXE を `%APPDATA%\SiteSorter\update` に取得して sha512 を照合する。EXE で動いているとき（`sys.frozen`）だけ働く
+2. 準備ができると `MainWindow.update_banner` とトレイで通知。「再起動して更新」または通常の終了で、`main.finish_update()` が `app.exec()` のあと（ワーカー完了後・ロックを持ったまま）に差し替える
+3. `replace_exe()` は同じフォルダへコピー → 照合 → 今の EXE を `.old` に改名 → 新しい EXE を置く。失敗したら元に戻す。`.old` は次の版が起動して10秒後に消す
+4. 公開は `.github/workflows/release.yml`（手動実行・main のみ・同じ版は公開不可）。`latest.json` の形式やファイル名 `SiteSorter.exe` を変えると、配布済みのアプリが更新できなくなる
+
 **学習ルール（rules.LEARNED）:**
 - 確認画面（複数該当・zip）で移動先を選んだ直後に「次回から自動で仕分けますか？」と尋ね、「覚える」なら {キーワード, 拡張子, 移動先} を rules.json の `learned` に保存（`rules.learn()`）。キーワード候補は `rules.suggest_keyword()`（前後の日付・番号・版数を除く）
 - ルール編集の「学習ルール」タブで変更・削除できる。Inbox・11_図面_提出済・99_Archive・現場外は移動先にできない
@@ -128,7 +143,7 @@ ui/
 
 - `settings.json` — テーマ・現場フォルダパス・ドロップゾーン位置・容量キャッシュ・テンプレート
 - `rules.json` — フォルダ定義（キーワード・拡張子）。v1→v2 マイグレーション内蔵
-- `history.json` — アンドゥスタック（最大50件・バッチ単位）。操作の種類: move / copy / copy_dual / extract（zip 展開）/ create（作成物）
+- `history.json` — アンドゥスタック（直近50バッチ。操作が計1万件を超えたら古いバッチから外すが、バッチの途中では切らない＝一部だけ戻らないのを防ぐ）。操作の種類: move / copy / copy_dual / extract（zip 展開）/ create（作成物）
 
 JSON 読み込みの最大ファイルサイズ: **10 MB**（メモリ枯渇防止のため強制）
 
@@ -145,6 +160,8 @@ JSON 読み込みの最大ファイルサイズ: **10 MB**（メモリ枯渇防�
 - 元に戻せなかった操作（使用中など）は履歴に残して再試行可能にする。移動先が消えている操作だけ履歴から外す（`History._undo_ops`）
 - settings.json / rules.json / history.json は `config.write_json_atomic()`（一時ファイル → 置き換え）で保存する。読めなかった settings.json は `.broken` に退避
 - zip の展開は展開先の外に書かない（`../`・絶対パス・ドライブ指定の項目は飛ばす）。パスワード付き・壊れた zip・空き容量不足・申告より大きい中身は展開せず、途中まで展開した分は消す。Shift_JIS のファイル名（UTF-8 フラグ無し）は cp932 で読み直す
+- アプリの終了は `QApplication.exit()` を使う。`quit()` は、×で隠れるだけのメイン画面（`closeEvent` が ignore）が開いていると取り消されることがある
+- 更新ファイルは sha512 の照合に通ったものだけを使い、差し替え直前にも照合する。仕分け・展開の途中は再起動しない
 - 二重起動は `QLockFile`（`%APPDATA%\SiteSorter\SiteSorter.lock`）で防ぐ。想定外の例外は `error.log` とログ画面に出す（EXE はコンソールが無い）
 - 仕分けループ内の失敗はファイル単位で捕捉し、移動済み分の操作（Undo用）を失わない。`SortWorker` は例外時も `finished_batch` を必ず送る
 

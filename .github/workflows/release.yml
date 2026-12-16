@@ -1,0 +1,58 @@
+# 新しい版を配布する。各PCの SiteSorter はここで公開した latest.json を見て自動で更新する。
+# 手順: version.py の番号を上げて main に入れる → Actions からこのワークフローを実行する
+name: Release
+
+on:
+  workflow_dispatch:
+
+concurrency: release
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: main 以外からは公開しない
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::main ブランチで実行してください"
+          exit 1
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "from version import VERSION; print(VERSION)")
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::error::v$version は公開済みです。version.py の番号を上げてください"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build-exe.yml
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: SiteSorter-exe
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python3 make_latest.py dist/SiteSorter.exe
+          gh release create "v$VERSION" dist/SiteSorter.exe dist/latest.json \
+            --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes --latest

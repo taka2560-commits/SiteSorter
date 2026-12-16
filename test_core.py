@@ -987,6 +987,37 @@ rules._apply({"folders": {k: sorted(v) for k, v in rules.FOLDERS.items()},
               "keywords": rules.KEYWORDS, "learned": saved40})
 shutil.rmtree(base40); shutil.rmtree(base40p)
 
+print("[41] 51件以上の処理も丸ごと元に戻せる（履歴は処理単位で残す）")
+from core import history as hist_mod
+site41 = tempfile.mkdtemp(prefix="hist41_")
+ensure_structure(site41)
+for i in range(60):
+    open(os.path.join(site41, rules.INBOX, f"a{i:02}.dwg"), "w").close()
+h41p = os.path.join(site41, "h.json")
+h41 = History(h41p)
+h41.record(organize(site41))
+h41 = History(h41p)  # 再起動しても欠けない
+check("60件の処理が丸ごと履歴に残る", len(h41.recent()) == 60)
+check("60件すべて元に戻り、仕分け先に残らない",
+      h41.undo_last() == 60 and os.listdir(os.path.join(site41, rules.WORK_DIR)) == []
+      and len(os.listdir(os.path.join(site41, rules.INBOX))) == 60)
+mk41 = lambda b, n: [{"op": "copy", "src": "s", "dst": f"d{i}", "batch": b} for i in range(n)]
+for k in range(55):
+    h41.record(mk41(f"k{k}", 3))
+check("古い処理から丸ごと外れ、50回分が残る",
+      [b for b, _ in h41.batches()] == [f"k{k}" for k in range(54, 4, -1)]
+      and all(len(o) == 3 for _, o in h41.batches()))
+real_max = hist_mod.MAX_OPS
+hist_mod.MAX_OPS = 10
+h41.record(mk41("big", 8))
+check("総数の上限を超えたら、途中で切らずに古い処理を外す",
+      [(b, len(o)) for b, o in h41.batches()] == [("big", 8)])
+h41.record(mk41("huge", 25))
+check("最新の処理は上限より多くても丸ごと残す",
+      [(b, len(o)) for b, o in h41.batches()] == [("huge", 25)])
+hist_mod.MAX_OPS = real_max
+shutil.rmtree(site41)
+
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

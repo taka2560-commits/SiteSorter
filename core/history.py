@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""操作履歴 v2: 操作単位で記録、直近50操作。バッチ単位Undo対応。
+"""操作履歴 v2: 操作単位で記録、直近50回の処理（バッチ）を保持。バッチ単位Undo対応。
 
 op種別: move（src←dstへ戻す） / copy（dstを削除） / copy_dual（dst,dst2を削除）
        / extract（zip の展開を取り消す） / create（作ったファイルを削除・フォルダは空なら削除）
@@ -10,7 +10,27 @@ import os
 
 from config import write_json_atomic
 
-MAX_OPS = 50
+MAX_BATCHES = 50   # 残す処理（バッチ）の数
+MAX_OPS = 10000    # 操作の総数の目安（history.json の肥大防止）。超えたら古い処理から丸ごと外す
+
+
+def _trim(ops: list) -> list:
+    """古い処理から外す。処理の途中では切らない（一部だけ元に戻らないファイルが出るため）。
+
+    いちばん新しい処理は、操作が MAX_OPS を超えていても丸ごと残す。
+    """
+    sizes, last = {}, {}
+    for i, o in enumerate(ops):
+        b = o.get("batch")
+        sizes[b] = sizes.get(b, 0) + 1
+        last[b] = i
+    keep, total = set(), 0
+    for b in sorted(last, key=last.get, reverse=True)[:MAX_BATCHES]:
+        total += sizes[b]
+        if keep and total > MAX_OPS:
+            break
+        keep.add(b)
+    return [o for o in ops if o.get("batch") in keep]
 
 
 class History:
@@ -33,17 +53,17 @@ class History:
                     ops.append({"op": "move", "src": m.get("src"),
                                 "dst": m.get("dst"), "time": m.get("time"),
                                 "batch": f"legacy_{i}"})
-            return ops[-MAX_OPS:]
-        return [o for o in data if isinstance(o, dict)][-MAX_OPS:]
+            return _trim(ops)
+        return _trim([o for o in data if isinstance(o, dict)])
 
     def _save(self) -> None:
-        write_json_atomic(self.path, self.ops[-MAX_OPS:], indent=1)
+        write_json_atomic(self.path, _trim(self.ops), indent=1)
 
     # ---------- 記録 ----------
     def record(self, ops: list) -> None:
         """1回の処理結果（操作リスト）を追記"""
         if ops:
-            self.ops = (self.ops + list(ops))[-MAX_OPS:]
+            self.ops = _trim(self.ops + list(ops))
             self._save()
 
     def attach(self, ops: list) -> None:
@@ -61,15 +81,50 @@ class History:
                 self.ops.append(op)
             else:
                 self.ops.insert(idx + 1, op)
-        self.ops = self.ops[-MAX_OPS:]
+        self.ops = _trim(self.ops)
         self._save()
 
     # ---------- 参照 ----------
     def can_undo(self) -> bool:
         return bool(self.ops)
 
-    def recent(self, n: int = MAX_OPS) -> list:
-        return list(self.ops[-n:])
+    def recent(self) -> list:
+        """履歴に残っている操作（古い順）"""
+        return list(self.ops)
+
+    def batches(self) -> list:
+        """1回の処理（バッチ）ごとにまとめた履歴 → [(バッチID, [操作, ...]), ...] 新しい順"""
+        groups = {}
+        for op in self.ops:
+            b = op.get("batch")
+            ops = groups.pop(b, [])  # 入れ直して「最後の操作が新しい順」に並べる
+            groups[b] = ops + [op]
+        return list(reversed(list(groups.items())))
+
+    def moved_on_by(self, batch):
+        """このバッチで入れたファイルを、さらに動かした別のバッチのID（なければ None）。
+
+        例: Inbox へ仮置き → 一括仕分け の後に仮置きだけを戻そうとした場合。
+        先にその処理を戻さないと、移動先にファイルが無く履歴から外れてしまう。
+        """
+        def norm(p):
+            return os.path.normcase(os.path.normpath(str(p)))
+        gone = {norm(o["dst"]) for o in self.ops
+                if o.get("batch") == batch and o.get("op", "move") == "move"
+                and o.get("dst") and not os.path.exists(o["dst"])}
+        if not gone:
+            return None
+        moved = set()  # gone とその親フォルダ（フォルダごと動かされた場合）
+        for d in gone:
+            while d not in moved:
+                moved.add(d)
+                d = os.path.dirname(d)
+        for op in reversed(self.ops):
+            if op.get("batch") == batch or op.get("op", "move") != "move" or not op.get("src"):
+                continue
+            if norm(op["src"]) in moved:
+                return op.get("batch")
+        return None
 
     # ---------- Undo ----------
     # 1操作のUndo結果: 戻せた / 戻す対象が無い（削除済み等） / 失敗（使用中等・再試行可）

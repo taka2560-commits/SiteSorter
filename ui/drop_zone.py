@@ -395,4 +395,4 @@ class DropZone(QWidget):
         self.main_window.activateWindow()
 
     def _quit(self):
-        QApplication.quit()
+        QApplication.exit()  # quit() はメイン画面が開いていると取り消されることがある

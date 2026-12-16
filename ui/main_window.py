@@ -2,13 +2,17 @@
 """① メインウィンドウ（サイドバー＋3ページ構成）"""
 import os
 import subprocess
+from collections import Counter
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
+    QInputDialog,
     QCheckBox, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 import rules
@@ -16,7 +20,7 @@ from config import HISTORY_PATH, save_settings
 from core.history import History
 from core.organizer import (_size_or_zero, archive_files, create_site,
                             ensure_structure, ingest_drop, preflight,
-                            scan_inbox, send_to_inbox)
+                            preview_dest, scan_inbox, send_to_inbox)
 from core.unzip import received_zips
 from core.worker import CapacityWorker, ExtractWorker, SortWorker
 from ui import dialogs, theme
@@ -24,6 +28,7 @@ from ui.archive_dialog import ArchiveDialog
 from ui.retry_dialog import RetryDialog
 from ui.rule_editor import RuleEditor
 from ui.theme import COLORS
+from version import VERSION
 
 try:
     import qtawesome as qta
@@ -47,6 +52,23 @@ def fmt_size(n: float) -> str:
             return f"{n:.1f}{unit}"
         n /= 1024
     return f"{n:.1f}TB"
+
+
+def site_label(path: str) -> str:
+    """現場の選択欄の表示。欄が狭くても見分けられるよう現場名を先に出す"""
+    p = os.path.normpath(path)
+    name = os.path.basename(p)
+    return f"{name}　—　{os.path.dirname(p)}" if name else p
+
+
+def locate(path: str) -> tuple:
+    """履歴のパス → (現場名, 現場内の相対パス)。構成フォルダが見つからなければ現場名は空"""
+    parts = os.path.normpath(path).split(os.sep)
+    tops = {d.split("/")[0] for d in rules.all_dirs()}
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i] in tops:
+            return parts[i - 1], os.path.join(*parts[i:])
+    return "", os.path.join(*parts[-2:])
 
 
 class DropFrame(QFrame):
@@ -94,6 +116,7 @@ class MainWindow(QMainWindow):
         self.cap_worker = None
         self.extract_workers = []  # 受領 zip の展開中ワーカー
         self.zone = None
+        self.updater = None
         self.retry_items = []
         self._archive_checked_paths: set = set()
         self.setWindowTitle("SiteSorter - 現場フォルダ自動整理")
@@ -102,6 +125,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         if self.settings.get("site_folder"):
             self._set_folder(self.settings["site_folder"], save=False)
+        else:
+            self.refresh_inbox()  # 現場が未設定なら案内を出す
 
     def attach_zone(self, zone) -> None:
         self.zone = zone
@@ -112,7 +137,11 @@ class MainWindow(QMainWindow):
     # ================= UI構築 =================
     def _build_ui(self):
         root = QWidget()
-        hbox = QHBoxLayout(root)
+        vbox = QVBoxLayout(root)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+        hbox = QHBoxLayout()
+        vbox.addLayout(hbox, 1)
         hbox.setContentsMargins(0, 0, 0, 0)
         hbox.setSpacing(0)
 
@@ -131,11 +160,55 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._page_history())
         self.stack.addWidget(self._page_settings())
         hbox.addWidget(self.stack, 1)
+        vbox.addWidget(self._update_banner())
 
         self.nav.currentRowChanged.connect(self._on_nav)
         self.nav.setCurrentRow(0)
         self.setCentralWidget(root)
         self._update_buttons()
+
+    # ---------- 自動更新 ----------
+    def _update_banner(self) -> QFrame:
+        """更新の準備ができたときだけ、どのページでも画面の下に出す"""
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("updatebar")
+        row = QHBoxLayout(self.update_banner)
+        row.setContentsMargins(16, 8, 16, 8)
+        self.update_banner_label = QLabel("")
+        row.addWidget(self.update_banner_label, 1)
+        self.btn_update = QPushButton("再起動して更新")
+        self.btn_update.setObjectName("primary")
+        self.btn_update.clicked.connect(self._restart_to_update)
+        row.addWidget(self.btn_update)
+        self.update_banner.hide()
+        return self.update_banner
+
+    def attach_updater(self, updater) -> None:
+        self.updater = updater
+        updater.changed.connect(self._show_update_state)
+        self._show_update_state()
+
+    def _show_update_state(self):
+        u = self.updater
+        self.update_label.setText(u.text)
+        self.btn_check_update.setEnabled(
+            u.state not in ("off", "checking", "downloading"))
+        if u.ready:
+            self.update_banner_label.setText(
+                f"v{u.ready[1]['version']} の準備ができました（あとで終了したときにも更新されます）")
+        self.update_banner.setVisible(bool(u.ready))
+
+    def is_working(self) -> bool:
+        return self.is_extracting() or (self.worker is not None and self.worker.isRunning())
+
+    def _restart_to_update(self):
+        if self.is_working():
+            QMessageBox.information(self, "SiteSorter",
+                                    "仕分け・展開の途中です。終わってから更新してください。")
+            return
+        self.updater.restart = True
+        # quit() は、この画面が closeEvent を断ると取り消されるので使わない
+        QApplication.exit()  # 差し替えと再起動は main.py が終了直前に行う
 
     def _on_nav(self, row: int):
         self.stack.setCurrentIndex(row)
@@ -151,9 +224,9 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(QLabel("現場:"))
         self.site_combo = QComboBox()
-        self.site_combo.addItems(self.settings.get("site_history", []))
+        self._fill_site_combo()
         self.site_combo.activated.connect(
-            lambda i: self._set_folder(self.site_combo.itemText(i)))
+            lambda i: self._set_folder(self.site_combo.itemData(i)))
         row.addWidget(self.site_combo, 1)
         btn_browse = QPushButton("参照...")
         _icon(btn_browse, "fa5s.folder-open", COLORS["sec_text"])
@@ -186,11 +259,19 @@ class MainWindow(QMainWindow):
         self.btn_retry.setToolTip("使用中でスキップされたファイルの再試行リスト")
         self.btn_retry.clicked.connect(self._open_retry)
         rowA.addWidget(self.btn_retry)
+        self._site_buttons = (btn_old, btn_pkg)  # 現場が無いと使えないボタン
         rowA.addStretch()
         self.cap_warn = QLabel("")
         self.cap_warn.setObjectName("capwarn")
         rowA.addWidget(self.cap_warn)
         layout.addLayout(rowA)
+
+        # 現場が使えないときは案内、使えるときは作業欄（容量・Inbox・実行）を出す
+        layout.addWidget(self._site_guide(), 1)
+        self.work_area = QWidget()
+        outer, layout = layout, QVBoxLayout(self.work_area)
+        layout.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.work_area, 1)
 
         rowC = QHBoxLayout()
         self.cap_bar = QProgressBar()
@@ -217,7 +298,13 @@ class MainWindow(QMainWindow):
         btn_refresh.clicked.connect(self.refresh_inbox)
         row2.addWidget(btn_refresh)
         layout.addLayout(row2)
-        self.inbox_list = QListWidget()
+        self.inbox_list = QTreeWidget()
+        self.inbox_list.setHeaderLabels(["ファイル", "仕分け先（予定）", "サイズ"])
+        self.inbox_list.setRootIsDecorated(False)
+        self.inbox_list.setUniformRowHeights(True)
+        self.inbox_list.setToolTip("ダブルクリックでエクスプローラに表示します")
+        self._fit_columns(self.inbox_list)
+        self.inbox_list.itemDoubleClicked.connect(self._reveal_item)
         layout.addWidget(self.inbox_list, 1)
 
         row3 = QHBoxLayout()
@@ -236,6 +323,7 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar()
         self.progress.setTextVisible(True)
         layout.addWidget(self.progress)
+        layout = outer
 
         self.log_view = QPlainTextEdit(readOnly=True)
         self.log_view.setObjectName("log")
@@ -243,37 +331,130 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.log_view)
         return page
 
+    def _site_guide(self) -> QFrame:
+        """現場が未設定・見つからないときの案内（最初にすることを画面の中央に出す）"""
+        self.guide = QFrame()
+        self.guide.setObjectName("guide")
+        lay = QVBoxLayout(self.guide)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(14)
+        self.guide_title = QLabel("", alignment=Qt.AlignCenter)
+        self.guide_title.setObjectName("guidetitle")
+        self.guide_text = QLabel("", alignment=Qt.AlignCenter)
+        self.guide_text.setWordWrap(True)
+        row = QHBoxLayout()
+        b_open = QPushButton("現場フォルダを選ぶ")
+        b_open.setObjectName("primary")
+        b_open.clicked.connect(self._browse)
+        b_new = QPushButton("新しい現場を作る")
+        b_new.clicked.connect(self._new_site)
+        self.btn_guide_retry = QPushButton("もう一度確認")
+        self.btn_guide_retry.clicked.connect(
+            lambda: self._set_folder(self.settings.get("site_folder")))
+        row.addStretch()
+        for b in (b_open, b_new, self.btn_guide_retry):
+            b.setMinimumHeight(36)
+            row.addWidget(b)
+        row.addStretch()
+        lay.addStretch()
+        lay.addWidget(self.guide_title)
+        lay.addWidget(self.guide_text)
+        lay.addLayout(row)
+        lay.addStretch()
+        return self.guide
+
+    def _show_guide(self, base):
+        """案内の文面を、未設定か・見つからないかで切り替える（base が空なら未設定）"""
+        if base:
+            self.guide_title.setText("現場フォルダが見つかりません")
+            self.guide_text.setText(
+                f"{base}\n\nドライブの接続を確認するか、移動・名前変更した場合は選び直してください。")
+        else:
+            self.guide_title.setText("最初に現場フォルダを選びます")
+            self.guide_text.setText(
+                "選んだフォルダの中に 00_Inbox などの整理用フォルダを作ります。\n"
+                "そのあとは、小さなドロップゾーンにファイルを落とすだけで仕分けできます。")
+        self.btn_guide_retry.setVisible(bool(base))
+
+    @staticmethod
+    def _fit_columns(tree):
+        """最後の列は内容に合わせ、残りの幅を前の2列で分ける"""
+        h = tree.header()
+        h.setStretchLastSection(False)
+        h.setSectionResizeMode(0, QHeaderView.Stretch)
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+
+    def _reveal_item(self, item, _col=0):
+        from ui.drop_zone import reveal
+        path = item.data(0, Qt.UserRole)
+        if path and os.path.exists(path):
+            reveal(path)
+
     # ---------- ページ2: 履歴・Undo ----------
     def _page_history(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(16, 14, 16, 14)
         row = QHBoxLayout()
-        row.addWidget(QLabel("操作履歴（直近50操作・新しい順）"), 1)
+        row.addWidget(QLabel("操作履歴（直近50回の処理・新しい順）　行を開くとファイルごとの行き先が見えます"), 1)
         btn_re = QPushButton("更新")
         btn_re.clicked.connect(self._refresh_history_list)
         row.addWidget(btn_re)
         layout.addLayout(row)
-        self.hist_list = QListWidget()
+        self.hist_list = QTreeWidget()
+        self.hist_list.setHeaderLabels(["日時・ファイル", "内容", "現場"])
+        self.hist_list.setUniformRowHeights(True)
+        self._fit_columns(self.hist_list)
+        self.hist_list.currentItemChanged.connect(lambda *_: self._update_buttons())
+        self.hist_list.itemDoubleClicked.connect(self._reveal_item)
         layout.addWidget(self.hist_list, 1)
-        self.btn_undo2 = QPushButton("直前の処理を元に戻す（バッチ単位）")
+        self.btn_undo2 = QPushButton("選択した処理を元に戻す")
         _icon(self.btn_undo2, "fa5s.undo-alt", COLORS["sec_text"])
-        self.btn_undo2.clicked.connect(self._undo)
+        self.btn_undo2.clicked.connect(self._undo_selected)
         layout.addWidget(self.btn_undo2)
         return page
 
     def _refresh_history_list(self):
-        self.hist_list.clear()
+        """1回の処理を1行にまとめて表示する（開くとファイルごとの行き先）"""
         kinds = {"move": "移動", "copy": "コピー", "copy_dual": "同時コピー",
                  "extract": "zip展開", "create": "作成"}
-        for op in reversed(self.history.recent()):
-            t = str(op.get("time", ""))[5:16].replace("T", " ")
-            name = os.path.basename(str(op.get("src") or op.get("dst", "")))
-            dst = str(op.get("dst", ""))
-            tail = os.path.join(os.path.basename(os.path.dirname(dst)),
-                                os.path.basename(dst))
-            self.hist_list.addItem(
-                f"{t}  [{kinds.get(op.get('op'), op.get('op'))}] {name} → {tail}")
+        tree = self.hist_list
+        role = Qt.UserRole + 1
+        cur = tree.currentItem()  # 更新しても選択・開閉を保つ
+        selected = (cur.parent() or cur).data(0, role) if cur else None
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        opened = {t.data(0, role) for t in tops if t.isExpanded()}
+        tree.clear()
+        keep = None
+        for batch, ops in self.history.batches():
+            children, sites, folders = [], [], []
+            for op in ops:
+                dst = str(op.get("dst") or "")
+                site, rel = locate(dst)
+                name = os.path.basename(str(op.get("src") or dst))
+                kind = kinds.get(op.get("op"), str(op.get("op")))
+                child = QTreeWidgetItem([name, f"{kind} → {rel}", ""])
+                child.setData(0, Qt.UserRole, dst)
+                child.setToolTip(0, str(op.get("src") or ""))
+                child.setToolTip(1, dst)
+                children.append(child)
+                sites.append(site)
+                folders.append(rel.split(os.sep)[0])
+            counts = Counter(kinds.get(op.get("op"), str(op.get("op"))) for op in ops)
+            uniq = list(dict.fromkeys(folders))
+            text = ("・".join(f"{k}{n}件" for k, n in counts.items()) + f" → {uniq[0]}"
+                    + (f" ほか{len(uniq) - 1}フォルダ" if len(uniq) > 1 else ""))
+            t = str(ops[-1].get("time") or "")[5:16].replace("T", " ")
+            top = QTreeWidgetItem([t, text, sites[0]])
+            top.setData(0, role, batch)
+            top.setToolTip(1, "\n".join(uniq))
+            top.addChildren(children)
+            tree.addTopLevelItem(top)
+            top.setExpanded(batch in opened)
+            if batch == selected:
+                keep = top
+        tree.setCurrentItem(keep or tree.topLevelItem(0))
         self._update_buttons()
 
     # ---------- ページ3: 設定 ----------
@@ -328,6 +509,16 @@ class MainWindow(QMainWindow):
         self.chk_extract.setChecked(bool(self.settings.get("auto_extract_zip", True)))
         self.chk_extract.toggled.connect(self._save_auto_extract)
         layout.addWidget(self.chk_extract)
+
+        rowU = QHBoxLayout()
+        rowU.addWidget(QLabel(f"バージョン: v{VERSION}"))
+        self.btn_check_update = QPushButton("更新を確認")
+        self.btn_check_update.clicked.connect(lambda: self.updater and self.updater.check())
+        rowU.addWidget(self.btn_check_update)
+        self.update_label = QLabel("")
+        self.update_label.setWordWrap(True)
+        rowU.addWidget(self.update_label, 1)
+        layout.addLayout(rowU)
 
         layout.addWidget(QLabel("新規現場の雛形ファイル（テンプレート）:"))
         self.tpl_table = QTableWidget(0, 2)
@@ -675,8 +866,7 @@ class MainWindow(QMainWindow):
         hist.insert(0, path)
         self.settings["site_history"] = hist[:MAX_SITES]
         self.site_combo.blockSignals(True)
-        self.site_combo.clear()
-        self.site_combo.addItems(self.settings["site_history"])
+        self._fill_site_combo()
         self.site_combo.setCurrentIndex(0)
         self.site_combo.blockSignals(False)
         if save:
@@ -698,12 +888,23 @@ class MainWindow(QMainWindow):
             self._show_capacity(cached)
         self._recalc_capacity()
 
+    def _fill_site_combo(self):
+        self.site_combo.clear()
+        for p in self.settings.get("site_history", []):
+            self.site_combo.addItem(site_label(p), p)
+            self.site_combo.setItemData(self.site_combo.count() - 1, p, Qt.ToolTipRole)
+
     def refresh_inbox(self):
         self.inbox_list.clear()
         base = self.settings.get("site_folder")
         ok = bool(base) and os.path.isdir(base)
         self.drop_frame.setEnabled(ok)
+        self.work_area.setVisible(ok)
+        self.guide.setVisible(not ok)
+        for b in self._site_buttons:
+            b.setEnabled(ok)
         if not ok:
+            self._show_guide(base)
             self.inbox_label.setText("00_Inbox 待機: 現場フォルダ未指定")
             self._update_buttons()
             return
@@ -720,26 +921,39 @@ class MainWindow(QMainWindow):
         sizes = {f: _size_or_zero(f) for f in files}  # 一覧中に移動・削除されても落ちない
         total = sum(sizes.values())
         for d in dirs:
-            self.inbox_list.addItem(f"📁 {d}/")
+            self._add_inbox_row(os.path.join(inbox, d), f"📁 {d}",
+                                "skip", "対象外（フォルダは Inbox に残ります）", "")
+        n_ask = 0
         for f in files:
-            self.inbox_list.addItem(
-                f"{os.path.basename(f)}  ({fmt_size(sizes[f])})")
+            kind, dest = preview_dest(os.path.basename(f))
+            n_ask += kind == "ask"
+            self._add_inbox_row(f, os.path.basename(f), kind, dest, fmt_size(sizes[f]))
         self.inbox_label.setText(
             f"00_Inbox 待機: <b style='color:{COLORS['accent']}'>"
             f"{len(files)}件</b>"
             + (f" ＋フォルダ{len(dirs)}" if dirs else "")
-            + f" / 合計 {fmt_size(total)}")
+            + f" / 合計 {fmt_size(total)}"
+            + (f" / 要確認 {n_ask}件（実行時に移動先を選びます）" if n_ask else ""))
         self._update_buttons()
 
+    def _add_inbox_row(self, path, name, kind, dest, size):
+        it = QTreeWidgetItem([name, dest, size])
+        it.setData(0, Qt.UserRole, path)
+        it.setToolTip(0, name)
+        it.setToolTip(1, dest)
+        it.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
+        if kind != "auto":
+            it.setForeground(1, QColor(COLORS["accent" if kind == "ask" else "muted"]))
+        self.inbox_list.addTopLevelItem(it)
+
     def _update_buttons(self):
-        running = ((self.worker is not None and self.worker.isRunning())
-                   or self.is_extracting())
+        running = self.is_working()
         has_folder = bool(self.settings.get("site_folder"))
         self.btn_run.setEnabled(has_folder and not running)
         can = self.history.can_undo() and not running
         self.btn_undo.setEnabled(can)
         if hasattr(self, "btn_undo2"):
-            self.btn_undo2.setEnabled(can)
+            self.btn_undo2.setEnabled(can and self.hist_list.currentItem() is not None)
 
     def log(self, msg: str):
         self.log_view.appendPlainText(msg)
@@ -795,6 +1009,42 @@ class MainWindow(QMainWindow):
 
     def _undo(self):
         self.after_undo(self.history.undo_last(log_cb=self.log))
+
+    def _undo_selected(self):
+        """履歴で選んだ処理（ファイルの行ならその処理全体）を元に戻す"""
+        item = self.hist_list.currentItem()
+        if item is None:
+            return
+        item = item.parent() or item
+        batch = item.data(0, Qt.UserRole + 1)
+        groups = self.history.batches()
+        ops = dict(groups).get(batch)
+        if not ops:  # ドロップゾーン側で先に戻した等
+            self._refresh_history_list()
+            return
+        if self.history.moved_on_by(batch) is not None:
+            QMessageBox.information(
+                self, "元に戻せません",
+                "この処理のファイルは、別の処理でさらに移動されています。\n"
+                "先にそちらの処理を元に戻してください。")
+            return
+        if batch != groups[0][0]:  # 直前の処理なら従来どおり確認なし
+            reply = QMessageBox.question(
+                self, "元に戻す確認",
+                f"{item.text(0)} の処理（{item.text(1)}）を元に戻します。\n"
+                "ほかの処理はそのまま残ります。よろしいですか？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            if reply != QMessageBox.Yes:
+                return
+        msgs = []
+        n = self.history.undo_batch(batch, log_cb=lambda m: (msgs.append(m), self.log(m)))
+        self.after_undo(n)
+        if n < len(ops):  # この画面にはログが無いので、戻せなかった理由をここで伝える
+            bad = [m for m in msgs if m.startswith(("[Undo失敗]", "[Undo不可]"))]
+            QMessageBox.warning(
+                self, "一部を元に戻せませんでした",
+                f"{len(ops)}件のうち {n}件を元に戻しました。\n\n" + "\n".join(bad[:8])
+                + (f"\nほか{len(bad) - 8}件" if len(bad) > 8 else ""))
 
     def after_undo(self, n: int):
         """Undo後の表示更新（メイン画面・ドロップゾーン共通）"""
