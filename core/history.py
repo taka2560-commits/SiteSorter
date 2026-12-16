@@ -8,7 +8,7 @@ op種別: move（src←dstへ戻す） / copy（dstを削除） / copy_dual（ds
 import json
 import os
 
-from config import write_json_atomic
+from config import _backup_broken, write_json_atomic
 
 MAX_BATCHES = 50   # 残す処理（バッチ）の数
 MAX_OPS = 10000    # 操作の総数の目安（history.json の肥大防止）。超えたら古い処理から丸ごと外す
@@ -33,6 +33,13 @@ def _trim(ops: list) -> list:
     return [o for o in ops if o.get("batch") in keep]
 
 
+def _offline_drives(ops: list) -> set:
+    """操作のファイルがあるドライブ・共有フォルダのうち、今つながっていないもの"""
+    drives = {os.path.splitdrive(str(o.get(k) or ""))[0]
+              for o in ops for k in ("dst", "dst2")}
+    return {d for d in drives if d and not os.path.exists(d + os.sep)}
+
+
 class History:
     def __init__(self, path: str):
         self.path = path
@@ -42,7 +49,10 @@ class History:
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
-        except (OSError, ValueError):
+        except OSError:
+            return []
+        except ValueError:  # 破損。次の保存で上書きされる前に控えを残す
+            _backup_broken(self.path)
             return []
         if not isinstance(data, list):
             return []
@@ -109,9 +119,12 @@ class History:
         """
         def norm(p):
             return os.path.normcase(os.path.normpath(str(p)))
-        gone = {norm(o["dst"]) for o in self.ops
-                if o.get("batch") == batch and o.get("op", "move") == "move"
-                and o.get("dst") and not os.path.exists(o["dst"])}
+        mine = [o for o in self.ops if o.get("batch") == batch
+                and o.get("op", "move") in ("move", "copy", "copy_dual")]
+        offline = _offline_drives(mine)
+        gone = {norm(o[k]) for o in mine for k in ("dst", "dst2")
+                if o.get(k) and os.path.splitdrive(o[k])[0] not in offline
+                and not os.path.exists(o[k])}
         if not gone:
             return None
         moved = set()  # gone とその親フォルダ（フォルダごと動かされた場合）
@@ -131,7 +144,8 @@ class History:
     OK, GONE, FAILED = "ok", "gone", "failed"
 
     def _undo_op(self, op: dict, log_cb=None) -> str:
-        from core.organizer import _remove_file, move_file, move_tree, unique_path
+        from core.organizer import (_remove_file, edited_since, move_file, move_tree,
+                                    unique_path)
         kind = op.get("op", "move")
         try:
             if kind == "move":
@@ -146,9 +160,16 @@ class History:
                     log_cb(f"[Undo] {os.path.basename(op['dst'])} → {actual}")
             elif kind in ("copy", "copy_dual"):
                 targets = [op["dst"]] + ([op["dst2"]] if kind == "copy_dual" else [])
+                edited = [t for t in targets if edited_since(t, op)]
                 for t in targets:
-                    if os.path.exists(t):
+                    if os.path.exists(t) and t not in edited:
                         _remove_file(t)
+                if edited:  # コピーした後の作業を消さない
+                    if log_cb:
+                        for t in edited:
+                            log_cb(f"[Undo不可] {os.path.basename(t)}: コピーの後に編集されているため"
+                                   f"残しました（{t}）")
+                    return self.GONE
                 if log_cb:
                     log_cb(f"[Undo] コピー削除: {os.path.basename(op['dst'])}"
                            + ("（2箇所）" if kind == "copy_dual" else ""))
@@ -191,7 +212,15 @@ class History:
         失敗した操作は再試行できるよう元の順番で履歴の末尾に戻す。
         """
         count, failed = 0, []
+        offline = _offline_drives(targets)
+        for d in sorted(offline):
+            if log_cb:
+                log_cb(f"[Undo失敗] {d} に接続できません（履歴に残しました。"
+                       "ドライブを接続してから再度お試しください）")
         for op in reversed(targets):
+            if any(os.path.splitdrive(str(op.get(k) or ""))[0] in offline for k in ("dst", "dst2")):
+                failed.append(op)
+                continue
             res = self._undo_op(op, log_cb)
             if res == self.OK:
                 count += 1

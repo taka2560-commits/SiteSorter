@@ -4,7 +4,7 @@ import json
 import os
 import re
 
-from config import RULES_PATH as _CONFIG_RULES_PATH, write_json_atomic
+from config import _backup_broken, RULES_PATH as _CONFIG_RULES_PATH, write_json_atomic
 
 RULES_PATH = _CONFIG_RULES_PATH  # %APPDATA%\SiteSorter\rules.json
 
@@ -163,7 +163,12 @@ def valid_folder_name(name: str) -> bool:
     return all(p.strip() and p.strip() not in (".", "..") for p in parts)
 
 
+LOAD_ERROR = ""  # rules.json を読めず既定のルールで動いているときの理由（起動時に画面へ出す）
+
+
 def load_rules() -> None:
+    global LOAD_ERROR
+    LOAD_ERROR = ""
     try:
         try:
             fsize = os.path.getsize(RULES_PATH)
@@ -174,6 +179,8 @@ def load_rules() -> None:
             raise OSError("rules.json が大きすぎます（%d bytes）" % fsize)
         with open(RULES_PATH, encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("形式が不正")
         if "folders" not in data:  # v1形式 → 自動移行
             data = _migrate_v1(data)
             _save_raw(data)
@@ -182,7 +189,11 @@ def load_rules() -> None:
         _apply(data)
         if not FOLDERS:
             raise ValueError("empty")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        # 次の保存（学習・ルール編集）で上書きされる前に控えを残す
+        _backup_broken(RULES_PATH)
+        LOAD_ERROR = (f"rules.json を読めないため、既定の仕分けルールで動いています"
+                      f"（元のファイルの控え: {RULES_PATH}.broken）: {e}")
         _apply(json.loads(json.dumps(DEFAULT)))
 
 

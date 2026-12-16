@@ -15,7 +15,7 @@ import zipfile
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import rules
-from core.organizer import _batch_id, _now, _safe_path, _same_path, unique_path
+from core.organizer import _batch_id, _now, _safe_path, _same_path, edited_since, unique_path
 
 CHUNK = 4 * 1024 * 1024
 MAX_MEMBERS = 50000           # これより多いファイル数の zip は展開しない
@@ -160,7 +160,7 @@ def extract_zip(base, zip_path, batch=None, log_cb=None, progress_cb=None):
 
 
 def undo_extract(op: dict, log_cb=None) -> bool:
-    """展開を取り消す: zip の中身と同じファイル（サイズ一致）だけを消し、空になったフォルダを消す。
+    """展開を取り消す: zip の中身と同じファイル（サイズ一致・展開後に更新なし）だけを消し、空になったフォルダを消す。
 
     展開後にユーザーが追加・変更したファイルは残す。zip が無ければ照合できないので何も消さない。
     戻り値: 取り消した（または消す物が無い）なら True
@@ -197,7 +197,8 @@ def undo_extract(op: dict, log_cb=None) -> bool:
                         for k in range(1, len(parts) + 1))
             if info.is_dir():
                 dirs.add(target)
-            elif os.path.isfile(target) and os.path.getsize(target) == info.file_size:
+            elif (os.path.isfile(target) and os.path.getsize(target) == info.file_size
+                  and not edited_since(target, op)):
                 os.remove(target)
     for d in sorted(dirs | {root}, key=len, reverse=True):  # 深い順に、空なら消す
         try:

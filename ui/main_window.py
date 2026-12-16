@@ -2,9 +2,10 @@
 """① メインウィンドウ（サイドバー＋3ページ構成）"""
 import os
 import subprocess
+import sys
 from collections import Counter
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView,
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self.zone = None
         self.updater = None
         self.retry_items = []
+        self._closing = False     # アプリの終了処理中（新しい容量計算を始めない）
         self._archive_checked_paths: set = set()
         self.setWindowTitle("SiteSorter - 現場フォルダ自動整理")
         self.resize(860, 640)
@@ -513,7 +515,7 @@ class MainWindow(QMainWindow):
         rowU = QHBoxLayout()
         rowU.addWidget(QLabel(f"バージョン: v{VERSION}"))
         self.btn_check_update = QPushButton("更新を確認")
-        self.btn_check_update.clicked.connect(lambda: self.updater and self.updater.check())
+        self.btn_check_update.clicked.connect(lambda: self.updater and self.updater.check(manual=True))
         rowU.addWidget(self.btn_check_update)
         self.update_label = QLabel("")
         self.update_label.setWordWrap(True)
@@ -665,7 +667,9 @@ class MainWindow(QMainWindow):
     def _install_sendto(self):
         from config import resource_path
         from ui.sendto import install_sendto
-        ico = resource_path(os.path.join("assets", "app.ico"))
+        # EXE では同梱ファイルの展開先が終了時に消えるので、EXE 自身のアイコンを使わせる
+        ico = ("" if getattr(sys, "frozen", False)
+               else resource_path(os.path.join("assets", "app.ico")))
         try:
             made = install_sendto(ico if os.path.exists(ico) else "")
         except (OSError, subprocess.SubprocessError) as e:
@@ -690,7 +694,8 @@ class MainWindow(QMainWindow):
 
     def _stock_to_inbox(self, paths: list):
         base = self.settings.get("site_folder")
-        if not base:
+        if not base or not os.path.isdir(base):
+            self.refresh_inbox()  # 起動中に見つからなくなった。作り直さず案内を出す
             return
         try:
             ops = send_to_inbox(base, paths, log_cb=self.log)
@@ -703,14 +708,20 @@ class MainWindow(QMainWindow):
     # ---------- 容量モニター ----------
     def _recalc_capacity(self):
         base = self.settings.get("site_folder")
-        if not base or not os.path.isdir(base):
+        if self._closing or not base or not os.path.isdir(base):
             return
         if self.cap_worker is not None and self.cap_worker.isRunning():
             return
         self.cap_bar.setFormat("容量 計算中…")
         self.cap_worker = CapacityWorker(base)
         self.cap_worker.done.connect(self._on_capacity)
+        self.cap_worker.finished.connect(self._capacity_worker_done)
         self.cap_worker.start()
+
+    def _capacity_worker_done(self):
+        self.cap_worker.wait()  # スレッドが完全に終わってから次を始める
+        if self.cap_worker.base != self.settings.get("site_folder"):
+            self._recalc_capacity()  # 計算中に現場を切り替えていた → 今の現場を計算する
 
     def _on_capacity(self, base, res):
         from datetime import datetime
@@ -805,7 +816,11 @@ class MainWindow(QMainWindow):
         self._recalc_capacity()
 
     # ---------- ロック中リトライ ----------
-    def add_retry_items(self, items: list):
+    def add_retry_items(self, items: list, base: str = None):
+        """base: スキップした時の現場（あとで現場を切り替えても、元の現場で再試行する）"""
+        base = base or self.settings.get("site_folder")
+        for it in items:
+            it.setdefault("base", base)
         known = {it["path"] for it in self.retry_items}
         for it in items:
             if it["path"] not in known:
@@ -821,8 +836,7 @@ class MainWindow(QMainWindow):
         self.btn_retry.setEnabled(n > 0)
 
     def _open_retry(self):
-        base = self.settings.get("site_folder")
-        if not base or not self.retry_items:
+        if not self.retry_items:
             return
         dlg = RetryDialog(self, self.retry_items)
         if not dlg.exec():
@@ -831,17 +845,26 @@ class MainWindow(QMainWindow):
         sel = dlg.selected()
         resolver = dialogs.gui_resolver(self)
         still = []
-        done_paths = set()
         groups = {}
         for it in sel:
-            groups.setdefault(it.get("toggle"), []).append(it["path"])
-        for toggle, paths in groups.items():
+            groups.setdefault((it.get("base"), it.get("toggle")), []).append(it)
+        for (base, toggle), its in groups.items():
+            if not base or not os.path.isdir(base):
+                self.log(f"[注意] 現場フォルダが見つからないため再試行できません: {base}")
+                still += its
+                continue
             sk = []
-            ops = ingest_drop(base, paths, toggle=toggle,
-                              log_cb=self.log, resolver=resolver, skipped=sk)
+            try:
+                ops = ingest_drop(base, [it["path"] for it in its], toggle=toggle,
+                                  log_cb=self.log, resolver=resolver, skipped=sk)
+            except OSError as e:
+                self.log(f"[エラー] 再試行できませんでした: {e}")
+                still += its
+                continue
             self.history.record(ops)
             self.extract_received(base, ops)
-            done_paths |= {p for p in paths}
+            for it in sk:
+                it["base"] = base
             still += sk
         sel_paths = {it["path"] for it in sel}
         self.retry_items = ([it for it in self.retry_items
@@ -988,12 +1011,15 @@ class MainWindow(QMainWindow):
             lambda v, name: (self.progress.setValue(v),
                              self.progress.setFormat(f"%p%  {name}")))
         self.worker.log.connect(self.log)
-        self.worker.skipped_found.connect(self.add_retry_items)
+        self.worker.skipped_found.connect(self._on_skipped)
         self.worker.finished_batch.connect(self._on_finished)
         # スレッド終了後にボタンを戻す（finished_batch の時点ではまだ実行中のことがある）
         self.worker.finished.connect(self._update_buttons)
         self.worker.start()
         self._update_buttons()  # start 後に判定しないと実行中扱いにならず二重実行できる
+
+    def _on_skipped(self, items: list):
+        self.add_retry_items(items, self.worker.base)
 
     def _on_finished(self, ops: list):
         self.history.record(ops)
@@ -1055,12 +1081,17 @@ class MainWindow(QMainWindow):
 
     def wait_for_worker(self):
         """アプリ終了時: 一括仕分けの途中で止めるとファイルが移動途中になるため完了を待つ"""
-        if self.worker is not None and self.worker.isRunning():
-            self.worker.wait()
-        if self.cap_worker is not None and self.cap_worker.isRunning():
-            self.cap_worker.wait()
-        for w in list(self.extract_workers):  # 展開途中で止めると中途半端なフォルダが残る
-            w.wait()
+        self._closing = True
+        while True:
+            for w in [self.worker, self.cap_worker, *self.extract_workers]:
+                if w is not None:
+                    w.wait()  # 展開途中で止めると中途半端なフォルダが残る
+            # 完了の通知はもう自動では届かない。ここで受け取らないと、移動した分が履歴に
+            # 残らず元に戻せない（続けて受領 zip の展開が始まることもあるので、終わるまで繰り返す）
+            QCoreApplication.sendPostedEvents()
+            if not any(w is not None and w.isRunning()
+                       for w in [self.worker, self.cap_worker, *self.extract_workers]):
+                return
 
     def closeEvent(self, e):
         e.ignore()

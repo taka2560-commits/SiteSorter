@@ -85,7 +85,8 @@ def create_package(base, files, to="", subject="", note="", make_zip=True, log_c
                          "size": st.st_size,
                          "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
                          "from": origin})
-        list_path = os.path.join(folder, LIST_NAME)
+        # 提出物に同じ名前のファイルがあっても上書きしない
+        list_path = unique_path(os.path.join(folder, LIST_NAME))
         # 書く前に記録する（途中で失敗しても書きかけのファイルを後片付けで消せるように）
         ops.append({"op": "create", "dst": list_path, "time": _now(), "batch": batch})
         write_list(list_path, rows, day, to, subject, note)

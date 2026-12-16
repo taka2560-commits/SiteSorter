@@ -247,7 +247,7 @@ class DropZone(QWidget):
             return
         self.main_window.history.record(ops)
         if sk:
-            self.main_window.add_retry_items(sk)
+            self.main_window.add_retry_items(sk, base)
         self.setStyleSheet(self._idle)
         gen = self._gen
         show = lambda **kw: gen == self._gen and self._show_result(base, ops, sk, toggle, **kw)

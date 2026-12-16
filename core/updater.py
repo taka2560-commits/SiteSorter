@@ -16,12 +16,13 @@ import urllib.request
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from config import DATA_DIR
+from config import DATA_DIR, write_json_atomic
 from version import VERSION
 
 RELEASES_URL = "https://github.com/taka2560-commits/SiteSorter/releases"
 EXE_NAME = "SiteSorter.exe"
 UPDATE_DIR = os.path.join(DATA_DIR, "update")
+APPLIED_PATH = os.path.join(UPDATE_DIR, "applied.json")  # 最後に差し替えた版
 FIRST_CHECK_MS = 10 * 1000
 INTERVAL_MS = 6 * 60 * 60 * 1000
 TIMEOUT = 20                       # 通信が止まったとみなす秒数
@@ -184,10 +185,25 @@ def cleanup(exe: str, update_dir: str = None) -> None:
             _remove(os.path.join(update_dir, name))
 
 
+def rolled_back_from() -> str:
+    """差し替えたのに今それより古い版で動いているなら、その版（手動で前の版に戻した）。なければ空"""
+    try:
+        with open(APPLIED_PATH, encoding="utf-8") as f:
+            ver = json.load(f)["version"]
+        if parse_version(ver) > parse_version(VERSION):
+            return ver
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError, KeyError, TypeError, UpdateError):
+        pass
+    _remove(APPLIED_PATH)
+    return ""
+
+
 class Updater(QObject):
     """確認の予定・状態の管理。changed で画面に知らせる。
 
-    state: off（対象外） / idle / checking / downloading / latest / ready / manual / error
+    state: off（対象外） / idle / checking / downloading / latest / ready / skipped / manual / error
     """
     changed = Signal()
     _result = Signal(str, str, object)  # 別スレッド → GUI スレッド
@@ -203,6 +219,8 @@ class Updater(QObject):
         self.ready = None        # 適用できる更新 (取得済みファイル, 案内状)
         self.restart = False     # 差し替えたあと起動し直すか
         self._busy = False
+        self._skip = ""          # 手動で前の版に戻したため、自動では入れない版
+        self._manual = False
         self._result.connect(self._on_result)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.check)
@@ -214,12 +232,15 @@ class Updater(QObject):
 
     def _first_check(self):
         cleanup(self.exe)  # 起動直後は更新前の EXE がまだ終了しきっていないことがある
+        self._skip = rolled_back_from()
         self.check()
 
-    def check(self):
+    def check(self, manual: bool = False):
+        """manual: 画面の「更新を確認」から（前の版に戻していても取得する）"""
         if not self.exe or self._busy:
             return
         self._busy = True
+        self._manual = manual
         self._set("checking", "更新を確認しています…")
         # 通信中でもアプリをすぐ終了できるよう daemon スレッドにする
         threading.Thread(target=self._work, daemon=True).start()
@@ -237,6 +258,9 @@ class Updater(QObject):
             ver = info["version"]
             if parse_version(ver) <= parse_version(VERSION):
                 self._emit("latest", "最新版です")
+            elif ver == self._skip and not self._manual:
+                self._emit("skipped", f"v{ver} から前の版に戻したため、自動では更新しません。"
+                                      "入れ直すには「更新を確認」を押してください")
             elif not can_replace(self.exe):
                 self._emit("manual", f"v{ver} があります。EXE のあるフォルダに書き込めないため、"
                                      "手動で入れ替えてください")
@@ -277,4 +301,8 @@ class Updater(QObject):
             replace_exe(path, self.exe, info)
         except (OSError, UpdateError) as e:
             return str(e)
+        try:
+            write_json_atomic(APPLIED_PATH, {"version": info["version"]})
+        except OSError:
+            pass  # 覚えられなくても更新自体は済んでいる
         return ""
