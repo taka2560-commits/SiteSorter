@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import unicodedata
 
 from config import _backup_broken, RULES_PATH as _CONFIG_RULES_PATH, write_json_atomic
 
@@ -221,7 +222,7 @@ def suggest_keyword(filename: str) -> str:
     例: 「2026-12-01_納品データ_v2.zip」→「納品データ」。
     途中の部分は区切りごとそのまま残す（ファイル名にそのまま含まれる語にするため）。
     """
-    stem = os.path.splitext(os.path.basename(filename))[0]
+    stem = _nfc(os.path.splitext(os.path.basename(filename))[0])
     parts = _SEP_RE.split(stem)  # [語, 区切り, 語, 区切り, ...]
     words = parts[0::2]
     lo, hi = 0, len(words)
@@ -242,9 +243,14 @@ def learn(keyword: str, ext: str, folder: str) -> None:
     save_rules(learned=rest + [{"keyword": kw, "ext": ext, "folder": folder}])
 
 
+def _nfc(name: str) -> str:
+    """Mac で作ったファイル名は濁点が分かれている（か＋゛）。キーワードと比べられるようまとめる"""
+    return unicodedata.normalize("NFC", name)
+
+
 def learned_folder(filename: str):
     """学習ルールに一致する移動先（なければ None）。大文字小文字は区別しない"""
-    name = filename.lower()
+    name = _nfc(filename).lower()
     ext = os.path.splitext(name)[1]
     for r in LEARNED:
         if r["keyword"].lower() in name and (not r["ext"] or r["ext"] == ext):
@@ -290,6 +296,7 @@ def classify(filename: str) -> dict:
     （他フォルダのキーワード一致がDWG等のファイルに誤爆しないようにするため）。
     戻り値: {"folder": str} / {"multi": [候補,...]} / {"zip": True}
     """
+    filename = _nfc(filename)
     ext = os.path.splitext(filename)[1].lower()
     learned = learned_folder(filename)
     if learned:

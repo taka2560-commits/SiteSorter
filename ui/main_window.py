@@ -112,7 +112,7 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: dict):
         super().__init__()
         self.settings = settings
-        self.history = History(HISTORY_PATH)
+        self.history = History(HISTORY_PATH, on_error=self.log)
         self.worker = None
         self.cap_worker = None
         self.extract_workers = []  # 受領 zip の展開中ワーカー
@@ -134,7 +134,7 @@ class MainWindow(QMainWindow):
         self.zone = zone
         base = self.settings.get("site_folder")
         if base:
-            zone.set_site(os.path.basename(base))
+            zone.set_site(base)
 
     # ================= UI構築 =================
     def _build_ui(self):
@@ -884,10 +884,13 @@ class MainWindow(QMainWindow):
         path = (path or "").strip()
         if not path:
             return
+        path = os.path.normpath(path)
         self.settings["site_folder"] = path
-        hist = [p for p in self.settings.get("site_history", []) if p != path]
-        hist.insert(0, path)
-        self.settings["site_history"] = hist[:MAX_SITES]
+        # 同じ現場が「C:/現場」と「C:\現場」のように別の書き方で2つ並ばないようにする
+        hist = {}
+        for p in [path, *self.settings.get("site_history", [])]:
+            hist.setdefault(os.path.normcase(os.path.normpath(p)), os.path.normpath(p))
+        self.settings["site_history"] = list(hist.values())[:MAX_SITES]
         self.site_combo.blockSignals(True)
         self._fill_site_combo()
         self.site_combo.setCurrentIndex(0)
@@ -904,7 +907,7 @@ class MainWindow(QMainWindow):
         else:
             self.log(f"[注意] 現場フォルダが見つかりません（ドライブ未接続・移動済み？）: {path}")
         if self.zone:
-            self.zone.set_site(os.path.basename(path))
+            self.zone.set_site(path)
         self.refresh_inbox()
         cached = self.settings.get("capacity_cache", {}).get(path)
         if cached:
@@ -1082,15 +1085,20 @@ class MainWindow(QMainWindow):
     def wait_for_worker(self):
         """アプリ終了時: 一括仕分けの途中で止めるとファイルが移動途中になるため完了を待つ"""
         self._closing = True
+
+        def workers():
+            return [w for w in (self.worker, self.cap_worker, *self.extract_workers)
+                    if w is not None]
         while True:
-            for w in [self.worker, self.cap_worker, *self.extract_workers]:
-                if w is not None:
-                    w.wait()  # 展開途中で止めると中途半端なフォルダが残る
+            waited = workers()
+            for w in waited:
+                w.wait()  # 展開途中で止めると中途半端なフォルダが残る
             # 完了の通知はもう自動では届かない。ここで受け取らないと、移動した分が履歴に
-            # 残らず元に戻せない（続けて受領 zip の展開が始まることもあるので、終わるまで繰り返す）
+            # 残らず元に戻せない
             QCoreApplication.sendPostedEvents()
-            if not any(w is not None and w.isRunning()
-                       for w in [self.worker, self.cap_worker, *self.extract_workers]):
+            # 通知を受けて受領 zip の展開が始まることがある。「動いているか」で判断すると、
+            # 一瞬で終わった展開の通知を受け損ねるので、新しく始まったものが無くなるまで繰り返す
+            if all(w in waited for w in workers()):
                 return
 
     def closeEvent(self, e):

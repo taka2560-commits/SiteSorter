@@ -60,6 +60,19 @@ def _same_path(a: str, b: str) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def _is_under(path: str, folder: str) -> bool:
+    """path が folder の中（下の階層も含む）にあるか"""
+    f = os.path.normcase(os.path.abspath(folder)).rstrip(os.sep) + os.sep
+    return os.path.normcase(os.path.abspath(path)).startswith(f)
+
+
+def _note_failure(skipped, path, toggle, e) -> None:
+    """移動・コピーに失敗したファイルを、画面に出して再試行できるように控える"""
+    if skipped is not None:
+        skipped.append({"path": path, "toggle": toggle,
+                        "reason": "失敗: %s" % (getattr(e, "strerror", None) or e)})
+
+
 def is_protected(base: str, path: str) -> bool:
     """現場フォルダそのもの・その親・構成フォルダ（00_Inbox 等）か。
 
@@ -174,10 +187,11 @@ def get_photo_date(path: str, log_cb=None) -> str:
     return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d")
 
 
-def unique_path(dst: str) -> str:
+def unique_path(dst: str, is_dir: bool = False) -> str:
+    """dst が既にあれば日時を付けた名前を返す。is_dir: フォルダ名（点の後ろも拡張子ではない）"""
     if not os.path.exists(dst):
         return dst
-    root, ext = os.path.splitext(dst)
+    root, ext = (dst, "") if is_dir else os.path.splitext(dst)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     cand = f"{root}_{stamp}{ext}"
     n = 2
@@ -403,7 +417,7 @@ def move_dir(src, dst_dir, log_cb=None):
     dst = os.path.join(dst_dir, os.path.basename(src))
     if _same_path(src, dst):
         return src
-    return move_tree(src, unique_path(dst), log_cb)
+    return move_tree(src, unique_path(dst, is_dir=True), log_cb)
 
 
 def _dest_for(base, src, folder, photo, log_cb=None):
@@ -526,6 +540,7 @@ def organize(base, progress_cb=None, log_cb=None, resolver=None,
         except (OSError, IOError) as e:
             if log_cb:
                 log_cb("[スキップ] %s: %s" % (name, e))
+            _note_failure(skipped, src, None, e)
         finally:
             done += size
             if progress_cb:
@@ -591,12 +606,15 @@ def ingest_drop(base, paths, toggle=None,
                     log_cb("[受領] %s → %s" % (name, os.path.relpath(actual, base)))
             elif toggle == "submit":
                 sub = os.path.join(base, rules.SUBMIT_DIR, "%s_提出" % _today(), name)
-                if name.lower().endswith(".zip"):
+                in_work = _is_under(src, os.path.join(base, rules.WORK_DIR))
+                if in_work or name.lower().endswith(".zip"):
+                    # 作業用フォルダにある図面は、10 へコピーすると同じ図面が日時付きで増えてしまう
                     actual = copy_file(src, sub)
                     ops.append({"op": "copy", "src": src, "dst": actual,
                                 "time": _now(), "batch": batch})
                     if log_cb:
-                        log_cb("[提出/zip] %s → %s" % (name, os.path.relpath(actual, base)))
+                        log_cb("[提出%s] %s → %s" % ("" if in_work else "/zip", name,
+                                                     os.path.relpath(actual, base)))
                 else:
                     work = os.path.join(base, rules.WORK_DIR, name)
                     a1 = copy_file(src, work)
@@ -630,6 +648,7 @@ def ingest_drop(base, paths, toggle=None,
         except (OSError, IOError) as e:
             if log_cb:
                 log_cb("[スキップ] %s: %s" % (name, e))
+            _note_failure(skipped, src, toggle, e)
     return _drop_noop(ops)
 
 
@@ -724,6 +743,7 @@ def _ingest_dir(base, src, toggle, batch, resolver, log_cb, photo, skipped=None)
             except (OSError, IOError) as e:
                 if log_cb:
                     log_cb("[スキップ] %s: %s" % (item, e))
+                _note_failure(skipped, p, toggle, e)
         try:
             os.rmdir(src)  # 空になったら削除
         except OSError:

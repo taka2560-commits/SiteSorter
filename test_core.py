@@ -1115,6 +1115,128 @@ check("壊れた history.json も控えを残す",
       History(hp42).ops == [] and os.path.exists(hp42 + ".broken"))
 shutil.rmtree(root42, ignore_errors=True)
 
+print("[44] 総点検: 提出の重複・元に戻すの続き・Mac の zip・失敗の通知")
+import unicodedata
+root44 = tempfile.mkdtemp(prefix="v2ck_")
+def site44(name):
+    b = os.path.join(root44, name); ensure_structure(b); return b
+class _Busy:
+    """指定した名前のファイルだけ削除できない状態（Excel・AutoCAD で開いている）を再現する"""
+    def __init__(self, tail): self.tail = tail
+    def __enter__(self):
+        self.real = os.remove
+        def rm(path):
+            if str(path).endswith(self.tail):
+                raise PermissionError(13, "使用中（テスト）")
+            return self.real(path)
+        os.remove = rm
+    def __exit__(self, *a): os.remove = self.real
+
+b44 = site44("提出")
+w44 = put(os.path.join(b44, rules.WORK_DIR, "道路"), "平面図.dwg")
+ops44 = ingest_drop(b44, [w44], toggle="submit")
+check("10 にある図面の提出は 11 だけにコピーし、10 に重複を作らない",
+      [o["op"] for o in ops44] == ["copy"] and rules.SUBMIT_DIR in ops44[0]["dst"]
+      and os.listdir(os.path.join(b44, rules.WORK_DIR)) == ["道路"]
+      and os.listdir(os.path.join(b44, rules.WORK_DIR, "道路")) == ["平面図.dwg"])
+d44 = put(os.path.join(root44, "desk"), "外の図面.dwg")
+check("10 の外にある図面は従来どおり 10 と 11 の両方",
+      [o["op"] for o in ingest_drop(b44, [d44], toggle="submit")] == ["copy_dual"])
+
+b44 = site44("展開")
+z44 = make_zip(os.path.join(root44, "desk", "受領.zip"), [("a.dwg", b"1"), ("b.dwg", b"22")])
+ops44 = ingest_drop(b44, [z44], toggle="receive")
+ext44 = uz.extract_zip(b44, ops44[0]["dst"], ops44[0]["batch"])
+h44 = History(os.path.join(root44, "h1.json")); h44.record(ops44); h44.attach([ext44])
+with _Busy("b.dwg"):
+    h44.undo_last()
+check("展開したファイルを開いたまま戻すと、zip も履歴も残して続きをできるようにする",
+      os.path.exists(ops44[0]["dst"]) and [o["op"] for o in h44.recent()] == ["move", "extract"])
+check("閉じてからもう一度戻すと、展開先も消えて zip が元の場所へ戻る",
+      h44.undo_last() == 2 and not os.path.exists(ext44["dst"]) and os.path.exists(z44)
+      and h44.recent() == [])
+
+b44 = site44("パッケージ")
+fd44, zp44, ops44 = sb.create_package(b44, [d44], subject="第1.5回")
+csv44 = os.path.join(fd44, sb.LIST_NAME)
+with open(csv44, "ab") as f:
+    f.write("送付状のメモ".encode("utf-8"))
+os.utime(csv44, (_time.time() + 60,) * 2)
+h44 = History(os.path.join(root44, "h2.json")); h44.record(ops44); h44.undo_last()
+check("書き足した提出一覧は、元に戻しても消さない",
+      os.path.exists(csv44) and not os.path.exists(zp44))
+fd44b, _, ops44 = sb.create_package(b44, [d44], subject="第1.5回")
+check("フォルダ名の重複は末尾に日時を付ける（点の前に入れない）",
+      os.path.basename(fd44b).startswith(os.path.basename(fd44) + "_"))
+h44 = History(os.path.join(root44, "h3.json")); h44.record(ops44)
+with _Busy(sb.LIST_NAME):
+    h44.undo_last()
+h44.undo_last()
+check("提出一覧を開いたまま戻しても、閉じて再度戻せば空フォルダが残らない",
+      not os.path.exists(fd44b) and h44.recent() == [])
+
+class _MacInfo(zipfile.ZipInfo):
+    """Mac の標準の圧縮と同じく、UTF-8（濁点は分離）で書いてフラグを付けない"""
+    def _encodeFilenameFlags(self):
+        return unicodedata.normalize("NFD", self.filename).encode("utf-8"), self.flag_bits & ~0x800
+def names44(cls, name, system):
+    path = os.path.join(root44, f"n{system}.zip")
+    with zipfile.ZipFile(path, "w") as zf:
+        i = cls(name); i.create_system = system; zf.writestr(i, b"x")
+    with zipfile.ZipFile(path) as zf:
+        return [uz.member_name(i) for i in zf.infolist()]
+check("Mac で作った zip の日本語名が文字化けしない（濁点も1文字にまとめる）",
+      names44(_MacInfo, "配置図データ.pdf", 3) == ["配置図データ.pdf"])
+check("Windows の zip は半角カナの名前も Shift_JIS として読む",
+      names44(_Cp932Info, "ﾃｽ.pdf", 0) == ["ﾃｽ.pdf"])
+nfd44 = unicodedata.normalize("NFD", "トラバース計算.xlsx")
+check("Mac で作ったファイル名（濁点が分離）でもキーワードで仕分ける",
+      nfd44 != "トラバース計算.xlsx" and rules.classify(nfd44) == {"folder": "20_測量データ"})
+
+b44 = site44("失敗")
+dir44 = os.path.join(root44, "desk", "資料"); put(dir44, "a.txt")
+in44 = put(os.path.join(b44, rules.INBOX), "c.dwg")
+real44 = os.rename, shutil.copyfileobj, org._chunk_copy
+def _fail44(*a, **k):
+    raise PermissionError(13, "使用中（テスト）")
+os.rename, org._chunk_copy = _fail44, _fail44
+sk44, sk44b = [], []
+try:
+    ingest_drop(b44, [dir44], resolver=lambda *a: "others", skipped=sk44)
+    organize(b44, skipped=sk44b)
+finally:
+    os.rename, org._chunk_copy = real44[0], real44[2]
+check("移動に失敗したフォルダ・ファイルを「未処理」として知らせ、再試行できる",
+      [s["path"] for s in sk44] == [dir44] and [s["path"] for s in sk44b] == [in44]
+      and "失敗" in sk44[0]["reason"])
+
+import core.history as hist_mod
+msgs44 = []
+h44 = History(os.path.join(root44, "h4.json"), on_error=msgs44.append)
+real_w44 = hist_mod.write_json_atomic
+hist_mod.write_json_atomic = _fail44
+try:
+    h44.record([{"op": "move", "src": "a", "dst": "b", "batch": "1"}])
+finally:
+    hist_mod.write_json_atomic = real_w44
+h44.record([{"op": "move", "src": "c", "dst": "d", "batch": "2"}])
+check("履歴を保存できなくても止まらず知らせ、次の保存でまとめて書く",
+      len(msgs44) == 1 and len(History(os.path.join(root44, "h4.json")).recent()) == 2)
+real_rp44, tries44 = os.replace, []
+def _busy_once(a, b):
+    tries44.append(b)
+    if len(tries44) < 3:
+        raise PermissionError(13, "一瞬つかまれている（テスト）")
+    return real_rp44(a, b)
+os.replace = _busy_once
+try:
+    config.write_json_atomic(os.path.join(root44, "x.json"), {"a": 1})
+finally:
+    os.replace = real_rp44
+check("設定・履歴の保存は、一瞬つかまれているだけなら待って書き直す",
+      len(tries44) == 3 and os.path.exists(os.path.join(root44, "x.json")))
+shutil.rmtree(root44, ignore_errors=True)
+
 shutil.rmtree(base); shutil.rmtree(desk)
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")

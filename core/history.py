@@ -41,8 +41,9 @@ def _offline_drives(ops: list) -> set:
 
 
 class History:
-    def __init__(self, path: str):
+    def __init__(self, path: str, on_error=None):
         self.path = path
+        self.on_error = on_error  # 保存できなかったときの通知先（メッセージを受け取る関数）
         self.ops = self._load()
 
     def _load(self) -> list:
@@ -67,7 +68,17 @@ class History:
         return _trim([o for o in data if isinstance(o, dict)])
 
     def _save(self) -> None:
-        write_json_atomic(self.path, _trim(self.ops), indent=1)
+        """保存できなくても例外にしない。
+
+        ファイルの移動は済んでいるので、ここで止めると画面が処理中のまま固まる。
+        履歴は手元（self.ops）に残っており、次に保存できたときにまとめて書かれる。
+        """
+        try:
+            write_json_atomic(self.path, _trim(self.ops), indent=1)
+        except OSError as e:
+            if self.on_error:
+                self.on_error(f"[注意] 履歴を保存できませんでした（アプリを終了するまでは"
+                              f"元に戻せます。次の処理のときに保存し直します）: {e}")
 
     # ---------- 記録 ----------
     def record(self, ops: list) -> None:
@@ -153,7 +164,7 @@ class History:
                     raise FileNotFoundError(op["dst"])
                 if os.path.isdir(op["dst"]):
                     # フォルダは別ドライブでも戻せるよう専用の移動を使う
-                    actual = move_tree(op["dst"], unique_path(op["src"]), log_cb)
+                    actual = move_tree(op["dst"], unique_path(op["src"], is_dir=True), log_cb)
                 else:
                     actual = move_file(op["dst"], op["src"])
                 if log_cb:
@@ -184,6 +195,11 @@ class History:
                         msg = f"[Undo] 作成したフォルダを削除: {os.path.basename(p)}"
                     except OSError:
                         msg = f"[Undo] {os.path.basename(p)}: 中にファイルがあるためフォルダは残しました"
+                elif edited_since(p, op):  # 提出一覧に書き足した内容などを消さない
+                    if log_cb:
+                        log_cb(f"[Undo不可] {os.path.basename(p)}: 作成の後に編集されているため"
+                               f"残しました（{p}）")
+                    return self.GONE
                 else:
                     if os.path.exists(p):
                         _remove_file(p)
@@ -209,9 +225,13 @@ class History:
     def _undo_ops(self, targets: list, log_cb=None) -> int:
         """targets（self.ops から取り除き済み）を新しい順にUndo。
 
-        失敗した操作は再試行できるよう元の順番で履歴の末尾に戻す。
+        失敗した操作は再試行できるよう元の順番で履歴の末尾に戻す。その操作に必要な物
+        （展開の照合に使う zip・中身を消せなかったフォルダ）も、一緒に残して後で戻す。
         """
+        def norm(p):
+            return os.path.normcase(os.path.normpath(str(p or "")))
         count, failed = 0, []
+        held = set()  # 展開を取り消せなかった zip（先に動かすと照合できず、取り消せなくなる）
         offline = _offline_drives(targets)
         for d in sorted(offline):
             if log_cb:
@@ -221,11 +241,23 @@ class History:
             if any(os.path.splitdrive(str(op.get(k) or ""))[0] in offline for k in ("dst", "dst2")):
                 failed.append(op)
                 continue
+            kind = op.get("op", "move")
+            if kind == "move" and norm(op.get("dst")) in held:
+                failed.append(op)
+                if log_cb:
+                    log_cb(f"[Undo失敗] {os.path.basename(op['dst'])}: 展開したファイルを"
+                           "消し終えていないため、まだ元の場所へ戻していません")
+                continue
+            if kind == "create" and failed and os.path.isdir(op.get("dst") or ""):
+                failed.append(op)  # 中に戻せなかったファイルが残っている
+                continue
             res = self._undo_op(op, log_cb)
             if res == self.OK:
                 count += 1
             elif res == self.FAILED:
                 failed.append(op)
+                if kind == "extract":
+                    held.add(norm(op.get("src")))
         self.ops = self.ops + list(reversed(failed))
         self._save()
         return count
