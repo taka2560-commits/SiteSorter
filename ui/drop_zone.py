@@ -102,7 +102,8 @@ class DropZone(QWidget):
         self.box_submit = QLabel(BOX_TEXT["submit"], alignment=Qt.AlignCenter)
         self.box_receive = QLabel(BOX_TEXT["receive"], alignment=Qt.AlignCenter)
         self.box_submit.setToolTip(
-            "ここに落とす: 10_図面_作業用 と 11_図面_提出済\\日付_提出 に同時コピー（zipは11のみ）")
+            "ここに落とす: 10_図面_作業用 と 11_図面_提出済\\日付_提出 に同時コピー"
+            "（zip と、もう 10 にある図面は 11 のみ）")
         self.box_receive.setToolTip(
             "ここに落とす: 12_社外受領データ\\日付_受領 へ原本保管（フォルダは丸ごと）")
         for b in (self.box_submit, self.box_receive):
@@ -118,6 +119,9 @@ class DropZone(QWidget):
         pos = self.settings.get("drop_zone_pos")
         if pos:
             self.move(QPoint(*pos))
+            if not any(s.geometry().contains(self.geometry().center())
+                       for s in QApplication.screens()):
+                self._move_to_corner()  # 外部モニターを外した等で、どの画面にも出ない位置だった
 
     # ---------- テーマ・表示 ----------
     def apply_theme(self):
@@ -144,14 +148,25 @@ class DropZone(QWidget):
                        f" border: 1px dashed {c['border']};")
             box.setStyleSheet(f"QLabel {{ {css} border-radius: 8px; font-size: 11px; }}")
 
-    def set_site(self, name: str) -> None:
-        self.site_label.setText(name or "（現場未設定）")
+    def set_site(self, path: str) -> None:
+        """path: 現場フォルダ（ドライブ直下などフォルダ名が無ければパスのまま表示）"""
+        self.site_label.setText(os.path.basename(path or "") or path or "（現場未設定）")
 
-    def reset_position(self):
-        """画面外・裏に行ったゾーンを画面内へ呼び戻す"""
+    def _move_to_corner(self):
         g = QApplication.primaryScreen().availableGeometry()
         self.move(g.right() - self.width() - 40,
                   g.bottom() - self.height() - 60)
+
+    def toggle_visible(self):
+        """トレイの「表示/隠す」。次の起動でも同じ状態にする"""
+        self._auto_shown = False
+        self.setVisible(not self.isVisible())
+        self.settings["drop_zone_visible"] = self.isVisible()
+        save_settings(self.settings)
+
+    def reset_position(self):
+        """画面外・裏に行ったゾーンを画面内へ呼び戻す"""
+        self._move_to_corner()
         self.show()
         self.raise_()
         self.settings["drop_zone_pos"] = [self.x(), self.y()]
@@ -230,10 +245,15 @@ class DropZone(QWidget):
 
     def _process(self, base: str, paths: list, toggle, snap: dict):
         resolver = dialogs.gui_resolver(self.main_window)
-        sk = []
+        sk, notes = [], []
+
+        def log(msg):
+            if msg.startswith("[スキップ]"):
+                notes.append(msg)
+            self.main_window.log(msg)
         try:
             ops = ingest_drop(base, paths, toggle=toggle,
-                              log_cb=self.main_window.log, resolver=resolver,
+                              log_cb=log, resolver=resolver,
                               skipped=sk, snapshot=snap)
         except Exception as e:
             # 現場フォルダに書き込めない等。「処理中…」のまま止めない
@@ -249,24 +269,29 @@ class DropZone(QWidget):
         if sk:
             self.main_window.add_retry_items(sk, base)
         self.setStyleSheet(self._idle)
+        # 表示はいちばん後に結果を出した処理のもの（前の zip の展開の進捗で上書きしない）
+        self._gen += 1
         gen = self._gen
-        show = lambda **kw: gen == self._gen and self._show_result(base, ops, sk, toggle, **kw)
+        show = lambda **kw: gen == self._gen and self._show_result(
+            base, ops, sk, toggle, notes=notes, **kw)
         n_zip = self.main_window.extract_received(
             base, ops,
             on_done=lambda ext: show(extracted=ext, extract_failed=n_zip - len(ext)),
             on_progress=lambda v, _name: show(extracting=v))
         extracting = bool(n_zip)
-        self._show_result(base, ops, sk, toggle, extracting=0 if extracting else None)
+        show(extracting=0 if extracting else None)
         self.main_window.refresh_inbox()
 
     def _show_result(self, base: str, ops: list, skipped: list, toggle,
-                     extracting=None, extracted=None, extract_failed=0):
+                     extracting=None, extracted=None, extract_failed=0, notes=()):
         """どこへ仕分けたか・未処理の有無を、ドロップした場所に表示する。
 
         extracting: 受領 zip を展開中なら進捗（%）。その間は「戻す」「開く」を出さない
         extracted: 展開が終わった操作のリスト
         extract_failed: 展開できなかった zip の数（パスワード付き・壊れている等。理由はログ）
+        notes: 「[スキップ]」のログ。skipped（再試行できる物）より多い分は対象外の物
         """
+        excluded = max(0, len(notes) - len(skipped))
         mode = {"submit": "提出", "receive": "受領"}.get(toggle, "処理")
         summary = summarize_ops(base, ops)
         lines = [f"✔ {len(ops)}件 {mode}" if ops else "処理なし"]
@@ -284,6 +309,8 @@ class DropZone(QWidget):
             lines.append(f"⚠ zip {extract_failed}件 展開できず")
         if skipped:
             lines.append(f"⚠ {len(skipped)}件 未処理")
+        if excluded:
+            lines.append(f"⚠ {excluded}件 対象外")
         self.label.setText("\n".join(lines))
 
         tips = [f"{folder}: {n}件" for folder, n in summary]
@@ -292,6 +319,8 @@ class DropZone(QWidget):
             tips += [f"⚠ {os.path.basename(it['path'])}（{it['reason']}）"
                      for it in skipped]
             tips.append("メイン画面の「ロック中」ボタンから再試行できます")
+        if excluded:
+            tips += ["", *notes]
         if extract_failed:
             tips += ["", "⚠ 展開できなかった zip があります（理由はメイン画面のログ）",
                      "原本の zip は 12_社外受領データ に入っています"]
@@ -307,7 +336,7 @@ class DropZone(QWidget):
             self._open_target = extracted[0]["dst"] if extracted else open_target(ops)
             self.btn_undo.show()
             self.btn_open.setVisible(bool(self._open_target))
-        self._reset_timer.start(RESULT_MS if ops or skipped else NOTICE_MS)
+        self._reset_timer.start(RESULT_MS if ops or skipped or excluded else NOTICE_MS)
 
     def _open_result(self):
         """仕分けた先を開く（いちばん多く入ったフォルダを、ファイルを選択した状態で）"""
@@ -324,10 +353,14 @@ class DropZone(QWidget):
         n = self.main_window.history.undo_batch(batch, log_cb=self.main_window.log)
         self.main_window.after_undo(n)
         self.setStyleSheet(self._idle)
-        self.label.setText(f"↶\n{n}件 元に戻しました" if n
-                           else "元に戻せる操作が\nありません")
-        self.label.setToolTip("")
-        self._reset_timer.start(NOTICE_MS)
+        left = sum(o.get("batch") == batch for o in self.main_window.history.recent())
+        lines = [f"↶\n{n}件 元に戻しました"] if n else []
+        if left:  # 使用中など。履歴に残っているので後で戻せる
+            lines.append(f"⚠ {left}件 戻せません\n（使用中など）")
+        self.label.setText("\n".join(lines) or "元に戻せる操作が\nありません")
+        self.label.setToolTip("ファイルを閉じてから、メイン画面の「履歴・Undo」で"
+                              "もう一度元に戻せます" if left else "")
+        self._reset_timer.start(RESULT_MS if left else NOTICE_MS)
 
     def _clear_undo(self):
         self._undo_batch = None
@@ -371,7 +404,7 @@ class DropZone(QWidget):
             current = self.settings.get("site_folder")
             for p in sites:
                 mark = "● " if p == current else "　 "
-                act = QAction(mark + os.path.basename(p), self)
+                act = QAction(mark + (os.path.basename(p) or p), self)
                 act.triggered.connect(
                     lambda checked=False, path=p:
                     self.main_window.switch_site(path))

@@ -559,6 +559,91 @@ check("次に起動したとき、すべて元に戻せる",
       len([f for f in os.listdir(inbox_b)]) == 31)
 shutil.rmtree(root_ck, ignore_errors=True)
 
+print("[総点検2] 履歴の保存失敗・展開中の別ドロップ・対象外の表示・ゾーンの位置と表示")
+import core.history as hist_mod
+root2 = tempfile.mkdtemp(prefix="ui_ck2_")
+site2 = os.path.join(root2, "現場A"); os.makedirs(site2)
+mw2 = MainWindow({"site_folder": site2}); zone2 = DropZone(mw2.settings, mw2)
+mw2.attach_zone(zone2); zone2.show(); wait(50)
+def until(cond, sec=15):
+    t = time.time()
+    while not cond() and time.time() - t < sec:
+        wait(20)
+    return cond()
+f2 = put(os.path.join(root2, "desk"), "a.dwg")
+real_w = hist_mod.write_json_atomic
+def _busy(*a, **k):
+    raise PermissionError(13, "使用中（テスト）")
+hist_mod.write_json_atomic = _busy
+try:
+    drop(zone2, [f2]); done = until(lambda: "✔ 1件" in zone2.label.text(), 5)
+finally:
+    hist_mod.write_json_atomic = real_w
+check("履歴を保存できなくても「処理中…」で止まらず、その場で戻せる",
+      done and zone2._undo_batch and "履歴を保存できません" in mw2.log_view.toPlainText())
+import core.organizer as org2
+real_mv, batch2 = org2.move_file, zone2._undo_batch
+org2.move_file = _busy
+try:
+    zone2._undo_drop()
+finally:
+    org2.move_file = real_mv
+check("使用中で戻せないとき「操作がありません」と出さず、理由と後で戻せることを知らせる",
+      "戻せません" in zone2.label.text()
+      and sum(o["batch"] == batch2 for o in mw2.history.recent()) == 1)
+
+zpath = os.path.join(root2, "desk", "z.zip")
+with zipfile.ZipFile(zpath, "w") as zf:
+    for i in range(1500):
+        zf.writestr(f"f{i}.txt", b"x")
+g2 = put(os.path.join(root2, "desk"), "b.dxf")
+zone2._begin([zpath], "receive"); wait(30); zone2._begin([g2], None)
+until(lambda: os.path.exists(os.path.join(site2, rules.WORK_DIR, "b.dxf")))
+until(lambda: not mw2.is_extracting()); wait(200)
+check("zip の展開中に別のファイルを落としても、後の結果と「戻す」が上書きされない",
+      "✔ 1件 処理" in zone2.label.text() and zone2.btn_undo.isVisibleTo(zone2)
+      and "zip" not in zone2.label.text())
+
+d2 = os.path.join(root2, "desk", "フォルダ"); put(d2, "c.dwg")
+zone2._begin([d2], "submit"); wait(100)
+check("「提出」にフォルダを落としたとき、対象外だと分かる",
+      "1件 対象外" in zone2.label.text() and "ファイルのみ対象" in zone2.label.toolTip())
+
+for p2 in (site2 + os.sep, os.path.join(root2, ".", "現場A"), site2):
+    mw2._set_folder(p2)
+check("同じ現場を別の書き方で選んでも、一覧に2つ並ばない",
+      mw2.settings["site_history"] == [site2] and zone2.site_label.text() == "現場A")
+zone2.set_site(os.path.abspath(os.sep))
+check("ドライブ直下を現場にしても「未設定」と表示しない", "未設定" not in zone2.site_label.text())
+
+zone2.toggle_visible()
+check("隠したドロップゾーンは次の起動でも隠れたまま",
+      not zone2.isVisible() and config.load_settings()["drop_zone_visible"] is False)
+zone2.toggle_visible()
+check("もう一度表示すると、次の起動でも表示する", config.load_settings()["drop_zone_visible"] is True)
+far = DropZone({"site_folder": site2, "drop_zone_pos": [9000, 9000]}, mw2)
+near = DropZone({"site_folder": site2, "drop_zone_pos": [20, 30]}, mw2)
+check("外部モニターを外して画面の外になった位置は、画面内に直して表示する",
+      any(s.geometry().contains(far.geometry().center()) for s in app.screens())
+      and (near.x(), near.y()) == (20, 30))
+
+from core.worker import SortWorker as SortWorker2
+real_start = ExtractWorker.start
+def _fast(self):
+    real_start(self); self.wait()  # 終了の確認より先に、展開が一瞬で終わった場合
+ExtractWorker.start = _fast
+try:
+    make_zip(os.path.join(site2, rules.INBOX, "支給一式.zip"), [("a.txt", b"x")])
+    mw2.worker = SortWorker2(site2)
+    mw2.worker.finished_batch.connect(mw2._on_finished)
+    mw2.worker.start()
+    mw2.wait_for_worker()
+finally:
+    ExtractWorker.start = real_start
+check("終了と同時に zip の展開が一瞬で終わっても、履歴に記録する",
+      sorted(o["op"] for o in mw2.history.batches()[0][1]) == ["extract", "move"])
+shutil.rmtree(root2, ignore_errors=True)
+
 shutil.rmtree(DATA_TMP, ignore_errors=True)
 print(f"\n結果: OK={ok} NG={ng}")
 sys.exit(1 if ng else 0)

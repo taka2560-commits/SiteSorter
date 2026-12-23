@@ -29,7 +29,7 @@ def make_tray(app, window, zone) -> QSystemTrayIcon:
     act_main.triggered.connect(
         lambda: (window.show(), window.raise_(), window.activateWindow()))
     act_zone = menu.addAction("ドロップゾーンを表示/隠す")
-    act_zone.triggered.connect(lambda: zone.setVisible(not zone.isVisible()))
+    act_zone.triggered.connect(zone.toggle_visible)
     act_reset = menu.addAction("ドロップゾーンを画面内へ再表示")
     act_reset.triggered.connect(zone.reset_position)
     menu.addSeparator()

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import warnings
 
 APP_DIR = os.path.dirname(os.path.abspath(
@@ -102,7 +103,14 @@ def write_json_atomic(path: str, data, indent=2) -> None:
         json.dump(data, f, ensure_ascii=False, indent=indent)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, path)
+    for wait in (0.05, 0.1, 0.2, None):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:  # ウイルス対策ソフト等が一瞬つかんでいることがある（Windows）
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def save_settings(settings: dict) -> None:

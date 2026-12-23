@@ -308,6 +308,10 @@ class Updater(QObject):
             self._retry.start(RETRY_MS)
         if ready:
             self.ready = ready
+            if ready[1]["version"] == self._skip:
+                self._skip = ""  # 手動で入れ直すことにした版。次の自動確認で断らない
+        elif state == "latest":
+            self.ready = None    # 準備済みの版が取り下げられた → 適用しない
         elif self.ready and state in ("error", "manual"):
             # 確認に失敗しても、取得済みの更新はそのまま適用できる
             state, text = "ready", f"v{self.ready[1]['version']} の準備ができました"

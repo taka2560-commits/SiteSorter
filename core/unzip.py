@@ -10,6 +10,7 @@
 import os
 import shutil
 import time
+import unicodedata
 import zipfile
 
 import sys
@@ -24,13 +25,25 @@ _BAD = '<>:"|?*'
 
 
 def member_name(info: zipfile.ZipInfo) -> str:
-    """zip 内のファイル名（UTF-8 フラグが無ければ Shift_JIS として読み直す）"""
+    """zip 内のファイル名。UTF-8 フラグが無ければ、作った OS に合わせて読み直す
+
+    Windows の zip は Shift_JIS が多い。Mac の標準の圧縮は UTF-8 で書くのにフラグを付けない。
+    半角カナの Shift_JIS は UTF-8 としても読めてしまうことがあるため、作成元で順番を決める。
+    """
     name = info.filename
     if not info.flag_bits & 0x800:
         try:
-            name = name.encode("cp437").decode("cp932")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            pass
+            raw = name.encode("cp437")
+        except UnicodeEncodeError:
+            raw = b""
+        order = ("utf-8", "cp932") if info.create_system == 3 else ("cp932", "utf-8")  # 3=Unix/Mac
+        for enc in order if raw else ():
+            try:
+                # Mac は濁点を分けて書く（か＋゛）ので、Windows と同じ1文字にまとめる
+                name = unicodedata.normalize("NFC", raw.decode(enc))
+                break
+            except UnicodeDecodeError:
+                continue
     return name.replace("\\", "/")
 
 
@@ -106,7 +119,7 @@ def extract_zip(base, zip_path, batch=None, log_cb=None, progress_cb=None):
             strip = tops.pop()
             entries = [(i, p[1:]) for i, p in entries if p[1:]]
         root_name = strip or os.path.splitext(name)[0].rstrip(" .") or "展開"
-        root = unique_path(os.path.join(os.path.dirname(zip_path), root_name))
+        root = unique_path(os.path.join(os.path.dirname(zip_path), root_name), is_dir=True)
         _safe_path(base, root)
 
         total = sum(i.file_size for i, _ in entries if not i.is_dir())

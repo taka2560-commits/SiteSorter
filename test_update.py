@@ -249,6 +249,17 @@ tray.hide(); mw.hide()
 for z in zones:
     z.hide()
 
+print("[6] 取り下げた版・手動で入れ直した版")
+u6 = up.Updater(exe=os.path.join(appdir, up.EXE_NAME), base_url=BASE)
+u6._on_result("ready", "準備", ("x.exe", {"version": "9.9.9"}))
+u6._on_result("error", "通信できません", None)
+check("通信に失敗しても、準備済みの更新は残す", u6.ready is not None and u6.state == "ready")
+u6._on_result("latest", "最新版です", None)
+check("準備済みの版が取り下げられたら適用しない", u6.ready is None and u6.apply() == "")
+u6._skip = "9.9.9"
+u6._on_result("ready", "準備", ("x.exe", {"version": "9.9.9"}))
+check("手動で入れ直すことにした版は、次の自動確認で断らない", u6._skip == "")
+
 srv.shutdown()
 for d in (root, appdir, DATA_TMP):
     shutil.rmtree(d, ignore_errors=True)

@@ -63,7 +63,7 @@ def create_package(base, files, to="", subject="", note="", make_zip=True, log_c
     day = datetime.now().strftime("%Y-%m-%d")
     batch = _batch_id()
     submit_root = os.path.join(base, rules.SUBMIT_DIR)
-    folder = unique_path(os.path.join(submit_root, package_name(subject, to, day)))
+    folder = unique_path(os.path.join(submit_root, package_name(subject, to, day)), is_dir=True)
     _safe_path(base, folder)
     os.makedirs(folder)
     ops = [{"op": "create", "dst": folder, "time": _now(), "batch": batch}]
@@ -90,12 +90,14 @@ def create_package(base, files, to="", subject="", note="", make_zip=True, log_c
         # 書く前に記録する（途中で失敗しても書きかけのファイルを後片付けで消せるように）
         ops.append({"op": "create", "dst": list_path, "time": _now(), "batch": batch})
         write_list(list_path, rows, day, to, subject, note)
+        ops[-1]["time"] = _now()  # 作り終えた時刻（元に戻すとき、後から編集されたかの判定に使う）
         if make_zip:
             zip_path = unique_path(folder + ".zip")
             ops.append({"op": "create", "dst": zip_path, "time": _now(), "batch": batch})
             with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
                 for name in sorted(os.listdir(folder)):
                     zf.write(os.path.join(folder, name), name)  # 日本語名は UTF-8 で格納
+            ops[-1]["time"] = _now()
     except BaseException:
         undo_created(ops)
         raise
