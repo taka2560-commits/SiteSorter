@@ -22,7 +22,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      # 既定の PowerShell は最後のコマンドの成否しか見ず、途中のテストが失敗しても EXE を作って
+      # しまう。bash なら最初の失敗で止まる
       - name: Run tests
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
