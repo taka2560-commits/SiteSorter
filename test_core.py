@@ -37,6 +37,19 @@ def put(d, name, data=b"x"):
     os.makedirs(d, exist_ok=True)
     fp = os.path.join(d, name); open(fp, "wb").write(data); return fp
 
+def count_waits(fn):
+    """fn を実行し、(待機した回数, 戻り値) を返す。
+
+    かかった時間で判定すると、ディスクの遅い機械ではフォルダ作成だけで超えてしまう
+    """
+    waits, real = [], time.sleep
+    time.sleep = waits.append
+    try:
+        result = fn()
+        return len(waits), result
+    finally:
+        time.sleep = real
+
 print("[1] classify 優先順位")
 check("キーワード>拡張子: 座標一覧.pdf→20", rules.get_destination("座標一覧.pdf") == "20_測量データ")
 check("csv既定→20", rules.get_destination("data.csv") == "20_測量データ")
@@ -304,9 +317,8 @@ check("スナップショットは通常ファイルのみ", set(snap7) == {f_ok
 with open(f_wr, "ab") as fh:  # 待機中にサイズが変わった＝コピー途中
     fh.write(b"more")
 sk7 = []
-t0 = time.time()
-ops7 = ingest_drop(base7, [f_ok, f_wr], skipped=sk7, snapshot=snap7)
-check("snapshot指定時はingest_dropが待機しない", time.time() - t0 < 0.4)
+waits, ops7 = count_waits(lambda: ingest_drop(base7, [f_ok, f_wr], skipped=sk7, snapshot=snap7))
+check("snapshot指定時はingest_dropが待機しない", waits == 0)
 check("変化なしのファイルは仕分けされる",
       os.path.exists(os.path.join(base7, rules.WORK_DIR, "静止.dwg")) and len(ops7) == 1)
 check("変化したファイルは書き込み中としてスキップ",
@@ -324,9 +336,8 @@ try:
     check("変化のないファイルはスナップショット対象外", drop_snapshot([f_old]) == {})
     f_new = put(desk8, "作成直後.dwg")
     check("作成直後のファイルはスナップショット対象", set(drop_snapshot([f_new])) == {f_new})
-    t0 = time.time()
-    ops8 = ingest_drop(base8, [f_old])
-    check("変化のないファイルだけなら待機しない", time.time() - t0 < 0.4)
+    waits, ops8 = count_waits(lambda: ingest_drop(base8, [f_old]))
+    check("変化のないファイルだけなら待機しない", waits == 0)
     check("待機なしでも仕分けされる",
           os.path.exists(os.path.join(base8, rules.WORK_DIR, "既存.dwg")) and len(ops8) == 1)
 finally:
