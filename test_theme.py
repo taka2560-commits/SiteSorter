@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragLeaveEvent, QFontInfo
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
 
 import config
 import rules
@@ -67,10 +67,11 @@ until(lambda: "GB" in mw.cap_label.text())  # 起動時の容量計算で字が�
 def min_size():
     return mw.minimumSizeHint().width(), mw.minimumSizeHint().height()
 def dump(name):  # 環境ごとの違いを調べるための記録
-    print("   ", name, min_size(), [mw.stack.widget(i).minimumSizeHint().width() for i in range(3)],
-          QFontInfo(mw.btn_undo.font()).family(), QFontInfo(mw.cap_label.font()).family(),
-          [(b.text(), b.minimumSizeHint().width()) for b in mw.stack.widget(0).findChildren(QPushButton)],
-          mw.cap_label.minimumSizeHint().width())
+    wait(400)
+    ws = sorted(((w.minimumSizeHint().width(), type(w).__name__, QFontInfo(w.font()).family(),
+                  (w.text() if hasattr(w, "text") and callable(w.text) else "")[:40])
+                 for w in mw.stack.widget(0).findChildren(QWidget) if w.isVisible()), reverse=True)
+    print("   ", name, min_size(), [mw.stack.widget(i).minimumSizeHint().width() for i in range(3)], ws[:14])
 size_e = min_size()
 dump("アース")
 

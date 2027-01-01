@@ -63,6 +63,7 @@ class DropZone(QWidget):
         self._auto_shown = False  # 「送る」で処理するために一時的に表示したか
         self._gen = 0             # ドロップごとに増やす（前のドロップの展開完了で表示を上書きしない）
         self._reset_timer = QTimer(self)
+        self._reset_timer.setTimerType(Qt.PreciseTimer)  # 既定だと最大5%ずれ、残り時間の表示と合わない
         self._reset_timer.setSingleShot(True)
         self._reset_timer.timeout.connect(self._reset_label)
         self._idle = theme.drop_idle()
