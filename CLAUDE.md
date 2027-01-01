@@ -25,6 +25,7 @@ venv\Scripts\pythonw.exe main.py
 python test_core.py       # コアエンジンテスト（分類・履歴・アンドゥ・EXIF）
 python test_phase_d.py    # Phase D 機能テスト
 python test_phase_e.py    # Phase E 機能テスト
+python test_theme.py      # テーマ「深夜放送」・画面の動き・返事ボタン・残り時間
 python test_update.py     # 自動更新（手元のHTTPサーバーを配布元に見立てる）
 python test_ui.py         # 画面まわり（起動・ドロップゾーン・二重起動・エラー記録・学習・「送る」・zip展開・提出パッケージ）。画面なし環境は QT_QPA_PLATFORM=offscreen
 ```
@@ -56,7 +57,10 @@ core/
 ui/
   main_window.py     # 3ページサイドバー: ダッシュボード／履歴／設定（663行）
   drop_zone.py       # 常時前面表示のドラッグ＆ドロップウィジェット
-  theme.py           # Earth・Night テーマ定義
+  theme.py           # テーマ定義（Earth・Night・onair=「深夜放送」）と同梱書体の読み込み
+  fx.py              # 画面の動きの時計（`fx.run()`。設定「動き」が切なら終わりの形だけ描く）
+  parts.py           # 自前で描く部品（ボタン・入切・選択肢・一覧・棒・控え・切り替えの幕）
+  zone_skin.py       # ドロップゾーンの板（深夜放送の絵と動き）
   dialogs.py         # 確認ダイアログ（複数マッチ・zip・フォルダ・学習の確認）
   sendto.py          # 右クリック「送る」: 起動引数・起動中インスタンスへの受け渡し（QLocalServer）・ショートカット作成
   archive_dialog.py  # 旧バージョンアーカイブ UI
@@ -101,6 +105,15 @@ ui/
 - 履歴は `History.batches()` で1回の処理ごとに表示し、選んだ処理を `undo_batch()` で戻す。戻す前に `History.moved_on_by()` で、別の処理がさらに動かしたファイルでないか確かめる（先に戻すと移動先に無く、履歴から外れてしまうため）
 - 現場が未設定・見つからないときは `work_area` を隠して案内（`guide`）を出す。切り替えは `refresh_inbox()`
 
+**テーマ「深夜放送」と画面の動き（ui/theme.py・fx.py・parts.py・zone_skin.py）:**
+- 起動中にテーマが替わるので、部品は作るときでなく描くたびに `theme.is_onair()` を見る。深夜放送以外では `super()` に任せ、アース・ナイトの見た目を変えない。全テーマで使うのは `PillButton`（戻せる残り時間）と `ReplyButton`（その場で返事）だけ
+- ボタンは `QPushButton` でなく `FxButton` を使う（`short` は幅が足りないときの短い字）。アイコンは `_icon(btn, 名前, 色の役割)` で付ける（テーマを替えると `_recolor_icons()` が付け直す）
+- 動きは必ず `fx.run()` で作る。切のときは `fn(1.0)` と `done` がすぐ呼ばれるので、`done` から自分を呼び直す繰り返しは書かない（`loop=True` を使う）。1つの動きは0.6秒以内、「DONE」だけ0.9秒
+- `Stage`（幕）はクリックを通す。中身は先に切り替え、幕は写し取った絵を動かすだけなので、動きを止めても結果は同じ
+- ドロップゾーンの文字の元は `DropZone._say()` で入れるラベル。深夜放送では `ZoneLabel` が自分を描かず、`ZonePanel` が同じ内容を描く。結果の行が入りきらなくても「⚠」の行は必ず出す（`pick_lines()`）
+- 書体は `assets/fonts`（M PLUS 1・Anton。SIL OFL。ライセンス文を一緒に置く）。Windows では太さごとに書体の名前が違うので、名前を直に書かず `theme.font()` を使う
+- 部品の属性に Qt のメソッド名（`x`・`y`・`font`・`style` など）を使わない
+
 **自動更新（core/updater.py）:**
 0. 通信は `_ssl_context()` を使う（Windows の証明書＋同梱の certifi）。Windows の証明書だけだと、EXE の Python 3.12 では GitHub への接続が失敗することがある。更新まわりを変えたら、ソースからだけでなく EXE で GitHub につないで確認する
 1. `Updater` が起動10秒後と6時間ごとに GitHub Releases の `latest.json` を daemon スレッドで読み、新しければ EXE を `%APPDATA%\SiteSorter\update` に取得して sha512 を照合する。EXE で動いているとき（`sys.frozen`）だけ働く
@@ -143,7 +156,7 @@ ui/
 
 `%APPDATA%\SiteSorter`（Windows）/ `~/.config/SiteSorter`（Linux）に保存。旧パスからは自動マイグレーション:
 
-- `settings.json` — テーマ・現場フォルダパス・ドロップゾーン位置・容量キャッシュ・テンプレート
+- `settings.json` — テーマ・画面の動き（`motion`）・現場フォルダパス・ドロップゾーン位置・容量キャッシュ・テンプレート
 - `rules.json` — フォルダ定義（キーワード・拡張子）。v1→v2 マイグレーション内蔵
 - `history.json` — アンドゥスタック（直近50バッチ。操作が計1万件を超えたら古いバッチから外すが、バッチの途中では切らない＝一部だけ戻らないのを防ぐ）。操作の種類: move / copy / copy_dual / extract（zip 展開）/ create（作成物）
 

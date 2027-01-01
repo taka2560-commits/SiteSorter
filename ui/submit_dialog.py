@@ -6,14 +6,19 @@
 """
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout,
+    QListWidget, QMessageBox, QPlainTextEdit, QVBoxLayout,
 )
 
 import rules
-from core.organizer import is_locked
+from core.organizer import _size_or_zero, is_locked
 from core.submit import create_package, package_name
+from ui import theme
+from ui.parts import FxButton, Slip
+
+SLIP_FILES = 8  # 控えに印字するファイル数（超えた分は「ほかN件」）
 
 
 class _FileList(QListWidget):
@@ -38,6 +43,42 @@ class _FileList(QListWidget):
         e.acceptProposedAction()
 
 
+def slip_lines(folder: str, files: list) -> list:
+    """控えに印字する行 [(左, 右), ...]"""
+    from ui.main_window import fmt_size
+    lines = [("提出一覧", f"{len(files)}件"), ("提出日", os.path.basename(folder)[:10])]
+    lines += [(os.path.basename(f), fmt_size(_size_or_zero(f))) for f in files[:SLIP_FILES]]
+    if len(files) > SLIP_FILES:
+        lines.append((f"ほか{len(files) - SLIP_FILES}件", ""))
+    return lines
+
+
+class SlipDialog(QDialog):
+    """作成の完了を、控えを1行ずつ印字して知らせる（深夜放送）。「場所を開く」で閉じたら真"""
+
+    def __init__(self, parent, made: str, lines: list):
+        super().__init__(parent)
+        self.setWindowTitle("提出パッケージ作成")
+        lay = QVBoxLayout(self)
+        self.slip = Slip(lines)
+        lay.addWidget(self.slip, 0, Qt.AlignHCenter)
+        lay.addWidget(QLabel(made))
+        row = QHBoxLayout()
+        row.addStretch()
+        b_open = FxButton("場所を開く")
+        b_open.setObjectName("primary")
+        b_open.clicked.connect(self.accept)
+        b_close = FxButton("閉じる")
+        b_close.clicked.connect(self.reject)
+        row.addWidget(b_open)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.slip.start()
+
+
 class SubmitDialog(QDialog):
     def __init__(self, parent, base: str, files=None):
         super().__init__(parent)
@@ -58,9 +99,9 @@ class SubmitDialog(QDialog):
         self.list = _FileList(self.add_files)
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
-        b_add = QPushButton("ファイルを追加...")
+        b_add = FxButton("ファイルを追加...")
         b_add.clicked.connect(self._browse)
-        b_del = QPushButton("選択を外す")
+        b_del = FxButton("選択を外す")
         b_del.clicked.connect(self._remove_selected)
         self.count_label = QLabel("")
         row.addWidget(b_add)
@@ -91,10 +132,10 @@ class SubmitDialog(QDialog):
 
         brow = QHBoxLayout()
         brow.addStretch()
-        self.b_ok = QPushButton("作成")
+        self.b_ok = FxButton("作成")
         self.b_ok.setObjectName("primary")
         self.b_ok.clicked.connect(self._create)
-        b_cancel = QPushButton("キャンセル")
+        b_cancel = FxButton("キャンセル")
         b_cancel.clicked.connect(self.reject)
         brow.addWidget(self.b_ok)
         brow.addWidget(b_cancel)
@@ -169,12 +210,14 @@ class SubmitDialog(QDialog):
         self._offer_open(folder, zip_path)
 
     def _offer_open(self, folder, zip_path):
-        ans = QMessageBox.question(
-            self.parent(), "提出パッケージ作成",
-            f"作成しました:\n{os.path.relpath(folder, self.base)}"
-            + (f"\n{os.path.basename(zip_path)}" if zip_path else "")
-            + "\n\n場所を開きますか？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if ans == QMessageBox.Yes:
+        made = (f"作成しました:\n{os.path.relpath(folder, self.base)}"
+                + (f"\n{os.path.basename(zip_path)}" if zip_path else ""))
+        if theme.is_onair():
+            yes = SlipDialog(self.parent(), made, slip_lines(folder, self.files)).exec()
+        else:
+            yes = QMessageBox.question(
+                self.parent(), "提出パッケージ作成", made + "\n\n場所を開きますか？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes
+        if yes:
             from ui.drop_zone import reveal
             reveal(zip_path or folder)

@@ -37,7 +37,8 @@ for _name in ("settings.json", "history.json", "rules.json"):
 _MAX_JSON_SIZE = 10 * 1024 * 1024  # 10MB
 
 DEFAULTS = {
-    "theme": "earth",            # "earth" | "night"
+    "theme": "earth",            # "earth" | "night" | "onair"
+    "motion": True,              # 画面の動き（切でも表示と操作は変わらない）
     "site_folder": "",           # 現在の現場フォルダ
     "site_history": [],          # 現場履歴（先頭が最新）
     "drop_zone_pos": None,       # [x, y]

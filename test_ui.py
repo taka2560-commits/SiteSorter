@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PySide6.QtCore import QLockFile, QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 import config
 import rules
@@ -381,7 +381,7 @@ check("展開できなかった zip を表示し、理由はログ",
       and z14.btn_undo.isVisibleTo(z14))
 z14._reset_label()
 dlg18 = dialogs.LearnDialog(mw14, "図.pdf", rules.OTHERS)
-ok_btn = [b for b in dlg18.findChildren(type(z14.btn_undo)) if b.text() == "覚える"][0]
+ok_btn = [b for b in dlg18.findChildren(QPushButton) if b.text() == "覚える"][0]
 dlg18.edit.setText("図")
 one_char_disabled = not ok_btn.isEnabled()
 dlg18.edit.setText("図面")
