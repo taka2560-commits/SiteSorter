@@ -250,6 +250,9 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(QLabel("現場:"))
         self.site_combo = QComboBox()
+        # 既定では中のパスの長さに合わせて広がり、窓を小さい画面に収められなくなる
+        self.site_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.site_combo.setMinimumContentsLength(16)
         self._fill_site_combo()
         self.site_combo.activated.connect(
             lambda i: self._set_folder(self.site_combo.itemData(i)))

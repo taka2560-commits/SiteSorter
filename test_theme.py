@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragLeaveEvent, QFontInfo
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 import config
 import rules
@@ -53,7 +53,9 @@ def put(d, name):
     os.makedirs(d, exist_ok=True)
     fp = os.path.join(d, name); open(fp, "wb").write(b"x"); return fp
 
-theme.set_theme("earth"); app.setStyleSheet(theme.qss())
+# 日本語の書体が無い環境（CI の Windows）では、同梱の書体を読み込むとアースの字も変わる。
+# 先に読み込んで、寸法を比べるテストの条件をそろえる
+theme.set_theme("onair"); theme.set_theme("earth"); app.setStyleSheet(theme.qss())
 errors = []  # 描画中の例外は呼び出し元に届かないので、ここで受けて最後に確かめる
 old_hook = sys.excepthook
 sys.excepthook = lambda *e: errors.append(e) or str(e[1]) == "試験" or old_hook(*e)
@@ -66,14 +68,7 @@ mw.show(); zone.show(); wait(50)
 until(lambda: "GB" in mw.cap_label.text())  # 起動時の容量計算で字が変わる前に測らない
 def min_size():
     return mw.minimumSizeHint().width(), mw.minimumSizeHint().height()
-def dump(name):  # 環境ごとの違いを調べるための記録
-    wait(400)
-    ws = sorted(((w.minimumSizeHint().width(), type(w).__name__, QFontInfo(w.font()).family(),
-                  (w.text() if hasattr(w, "text") and callable(w.text) else "")[:40])
-                 for w in mw.stack.widget(0).findChildren(QWidget) if w.isVisible()), reverse=True)
-    print("   ", name, min_size(), [mw.stack.widget(i).minimumSizeHint().width() for i in range(3)], ws[:14])
 size_e = min_size()
-dump("アース")
 
 def pick_theme(key):
     i = mw.theme_combo.findData(key)
@@ -82,12 +77,20 @@ def pick_theme(key):
 pick_theme("onair")
 check("設定で「深夜放送」を選べて、次の起動でも残る",
       theme.is_onair() and config.load_settings()["theme"] == "onair")
-dump("深夜放送")
 check("同梱の書体で表示する（パソコンに入っていなくてもよい）",
       all("M PLUS 1" in QFontInfo(theme.font(14, w)).family() for w in (500, 700, 900))
       and "Anton" in QFontInfo(theme.font(40, num=True)).family())
 check("窓の最小の幅は、ほかのテーマより広がらない",
       mw.minimumSizeHint().width() <= size_e[0])
+def width_for(path):  # その現場で起動したときの、窓の最小の幅
+    os.makedirs(path, exist_ok=True)
+    m = MainWindow({"site_folder": path}); m.show(); wait(50)
+    w = m.minimumSizeHint().width()
+    m.wait_for_worker(); m.hide()
+    return w
+check("現場フォルダのパスが長くても、窓の最小の幅は広がらない",
+      width_for(os.path.join(root, "B"))
+      == width_for(os.path.join(root, *["長い名前のフォルダ"] * 6)))
 mw.resize(mw.minimumSizeHint()); wait(30)
 over = [b.text() for b in mw.stack.widget(0).findChildren(QPushButton)
         if b.isVisible() and b.width() < b.minimumSizeHint().width()]
@@ -243,7 +246,6 @@ del SlipDlg.exec
 for name in ("night", "earth"):
     pick_theme(name); mw.nav.setCurrentRow(2); wait(20); mw.nav.setCurrentRow(0)
     check(f"ほかのテーマには切り替えの動きを付けない（{name}）", not mw.page_stage.isVisible())
-dump("アースへ戻した")
 check("深夜放送から戻すと、窓の最小の大きさも元どおり", min_size() == size_e)
 for name in theme.THEMES:  # 全部の画面を描いてみる
     pick_theme(name)
