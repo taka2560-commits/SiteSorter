@@ -4,9 +4,10 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout,
+    QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout,
 )
+
+from ui.parts import FxButton
 
 TOGGLE_LABEL = {None: "通常", "submit": "提出", "receive": "受領"}
 
@@ -39,10 +40,10 @@ class RetryDialog(QDialog):
 
         row = QHBoxLayout()
         row.addStretch()
-        b_ok = QPushButton("チェックした項目を再試行")
+        b_ok = FxButton("チェックした項目を再試行")
         b_ok.setObjectName("primary")
         b_ok.clicked.connect(self.accept)
-        b_cancel = QPushButton("閉じる")
+        b_cancel = FxButton("閉じる")
         b_cancel.clicked.connect(self.reject)
         row.addWidget(b_ok)
         row.addWidget(b_cancel)

@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """仕分けルールの編集ダイアログ（拡張子タブ＋キーワードタブ → rules.json）"""
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTabWidget,
+    QDialog, QHBoxLayout, QLabel, QMessageBox, QTabWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import rules
+from ui.parts import FxButton
 
 FIXED = (rules.INBOX, rules.OTHERS, rules.SUBMIT_DIR, rules.ARCHIVE)
 
@@ -59,9 +60,9 @@ class RuleEditor(QDialog):
             _add_row(self.ext_table, folder, " ".join(sorted(rules.FOLDERS[folder])))
         l1.addWidget(self.ext_table)
         r1 = QHBoxLayout()
-        b1a = QPushButton("行を追加")
+        b1a = FxButton("行を追加")
         b1a.clicked.connect(lambda: _add_row(self.ext_table, "", ""))
-        b1d = QPushButton("選択行を削除")
+        b1d = FxButton("選択行を削除")
         b1d.clicked.connect(lambda: self._del(self.ext_table))
         r1.addWidget(b1a); r1.addWidget(b1d); r1.addStretch()
         l1.addLayout(r1)
@@ -80,9 +81,9 @@ class RuleEditor(QDialog):
             _add_row(self.kw_table, folder, " ".join(rules.KEYWORDS[folder]))
         l2.addWidget(self.kw_table)
         r2 = QHBoxLayout()
-        b2a = QPushButton("行を追加")
+        b2a = FxButton("行を追加")
         b2a.clicked.connect(lambda: _add_row(self.kw_table, "", ""))
-        b2d = QPushButton("選択行を削除")
+        b2d = FxButton("選択行を削除")
         b2d.clicked.connect(lambda: self._del(self.kw_table))
         r2.addWidget(b2a); r2.addWidget(b2d); r2.addStretch()
         l2.addLayout(r2)
@@ -100,7 +101,7 @@ class RuleEditor(QDialog):
             _add_row(self.learn_table, r["keyword"], r["ext"], r["folder"])
         l3.addWidget(self.learn_table)
         r3 = QHBoxLayout()
-        b3d = QPushButton("選択行を削除")
+        b3d = FxButton("選択行を削除")
         b3d.clicked.connect(lambda: self._del(self.learn_table))
         r3.addWidget(b3d); r3.addStretch()
         l3.addLayout(r3)
@@ -110,10 +111,10 @@ class RuleEditor(QDialog):
 
         row = QHBoxLayout()
         row.addStretch()
-        b_save = QPushButton("保存")
+        b_save = FxButton("保存")
         b_save.setObjectName("primary")
         b_save.clicked.connect(self._save)
-        b_cancel = QPushButton("キャンセル")
+        b_cancel = FxButton("キャンセル")
         b_cancel.clicked.connect(self.reject)
         row.addWidget(b_save); row.addWidget(b_cancel)
         lay.addLayout(row)

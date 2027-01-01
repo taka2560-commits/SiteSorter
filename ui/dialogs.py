@@ -2,24 +2,99 @@
 """確認ダイアログ群（複数マッチ / zip移動先 / フォルダ投入 / 選択の学習）"""
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
+    QScrollArea, QVBoxLayout, QWidget,
 )
 
 import rules
 from config import save_settings
+from ui import theme
+from ui.parts import FxButton, PushOption
 
 ZIP_RECENT_MAX = 3
 
 
+class ChoiceDialog(QDialog):
+    """候補を並べて1つ押して選ぶ（深夜放送）"""
+    SHOWN = 6  # これより多い候補はスクロールで見せる
+
+    def __init__(self, parent, title: str, text: str, items: list, notes: dict):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(12)
+        head, *rest = text.split("\n")
+        label = QLabel(head)
+        label.setObjectName("parttitle")
+        label.setWordWrap(True)
+        lay.addWidget(label)
+        for line in rest:
+            sub = QLabel(line)
+            sub.setWordWrap(True)
+            lay.addWidget(sub)
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        self.options = [PushOption(f, notes.get(f, "")) for f in items]
+        for b in self.options:
+            col.addWidget(b)
+        if self.options:
+            self.options[0].setChecked(True)
+        area = QScrollArea()
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setWidgetResizable(True)
+        area.setWidget(box)
+        area.setMinimumWidth(max([370] + [b.minimumWidth() for b in self.options])
+                             + area.verticalScrollBar().sizeHint().width() + 4)
+        area.setFixedHeight(46 * min(self.SHOWN, len(items)))
+        for b in self.options:  # 上下キーで選んだ物が隠れないようにする
+            b.toggled.connect(lambda on, b=b: on and area.ensureWidgetVisible(b, 0, 0))
+        lay.addWidget(area)
+        row = QHBoxLayout()
+        row.addStretch()
+        b_ok = FxButton("この移動先にする")
+        b_ok.setObjectName("primary")
+        b_ok.setDefault(True)
+        b_ok.clicked.connect(self.accept)
+        b_no = FxButton("キャンセル")
+        b_no.clicked.connect(self.reject)
+        row.addWidget(b_ok)
+        row.addWidget(b_no)
+        lay.addLayout(row)
+        if self.options:  # 並べ終えてから（途中だと、上下キーが効かない）
+            self.options[0].setFocus()
+
+    def choice(self) -> str:
+        return next((b.text() for b in self.options if b.isChecked()), "")
+
+
+def _pick(parent, title: str, text: str, items: list, notes: dict):
+    """候補から1つ選ぶ。notes: 候補ごとの添え書き（深夜放送だけで表示）。キャンセル=None"""
+    if theme.is_onair():
+        dlg = ChoiceDialog(parent, title, text, items, notes)
+        return dlg.choice() or None if dlg.exec() else None
+    item, ok = QInputDialog.getItem(parent, title, text, items, 0, False)
+    return item if ok else None
+
+
+def _reasons(name: str, candidates: list) -> dict:
+    """複数該当の理由: 候補フォルダ → ファイル名のどの語が一致したか"""
+    plain = rules._nfc(name)
+    hits = {f: next((k for k in rules.KEYWORDS.get(f, []) if k in plain), "") for f in candidates}
+    return {f: f"「{k}」が一致" for f, k in hits.items() if k}
+
+
 def ask_multi(parent, name: str, candidates: list):
     """複数カテゴリ該当 → 移動先を選択。キャンセル=None"""
-    item, ok = QInputDialog.getItem(
-        parent, "移動先の選択",
-        f"「{name}」は複数カテゴリに該当します。\n移動先を選んでください:",
-        list(candidates), 0, False)
-    return item if ok else None
+    return _pick(parent, "移動先の選択",
+                 f"「{name}」は複数カテゴリに該当します。\n移動先を選んでください:",
+                 list(candidates), _reasons(name, candidates))
+
 
 def ask_zip(parent, name: str):
     """zip（トグルなし）→ 移動先を選択。キャンセル=None
@@ -30,12 +105,12 @@ def ask_zip(parent, name: str):
     settings = getattr(parent, "settings", None)
     recent = list((settings or {}).get("zip_recent") or [])
     cands = rules.zip_destinations(recent)
-    item, ok = QInputDialog.getItem(
+    item = _pick(
         parent, "zipファイルの移動先",
         f"「{name}」の移動先を選んでください（上ほど最近使った移動先）。\n"
         "※納品zipはドロップゾーン下の「提出」に落とすと 11_図面_提出済 へ入ります。",
-        cands, 0, False)
-    if not ok:
+        cands, {f: "最近ここ" if i else "前回ここ" for i, f in enumerate(recent)})
+    if item is None:
         return None
     if settings is not None:
         settings["zip_recent"] = ([item] + [r for r in recent if r != item])[:ZIP_RECENT_MAX]
@@ -81,10 +156,10 @@ class LearnDialog(QDialog):
         lay.addWidget(self.edit)
         row = QHBoxLayout()
         row.addStretch()
-        b_ok = QPushButton("覚える")
+        b_ok = FxButton("覚える")
         b_ok.setObjectName("primary")
         b_ok.clicked.connect(self.accept)
-        b_no = QPushButton("今回だけ")
+        b_no = FxButton("今回だけ")
         b_no.clicked.connect(self.reject)
         row.addWidget(b_ok)
         row.addWidget(b_no)

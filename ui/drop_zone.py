@@ -12,7 +12,7 @@ from collections import Counter
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QHBoxLayout, QLabel, QMenu, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QMenu, QVBoxLayout, QWidget,
 )
 
 from config import save_settings
@@ -20,6 +20,8 @@ from core.organizer import (
     WRITE_CHECK_INTERVAL, drop_snapshot, ingest_drop, summarize_ops,
 )
 from ui import dialogs, theme
+from ui.parts import PillButton
+from ui.zone_skin import ZoneLabel, ZonePanel
 
 SITE_LABEL_CSS = ("font-size: 10px; color: rgba(255, 255, 255, 180); "
                   "background: transparent;")
@@ -61,6 +63,7 @@ class DropZone(QWidget):
         self._auto_shown = False  # 「送る」で処理するために一時的に表示したか
         self._gen = 0             # ドロップごとに増やす（前のドロップの展開完了で表示を上書きしない）
         self._reset_timer = QTimer(self)
+        self._reset_timer.setTimerType(Qt.PreciseTimer)  # 既定だと最大5%ずれ、残り時間の表示と合わない
         self._reset_timer.setSingleShot(True)
         self._reset_timer.timeout.connect(self._reset_label)
         self._idle = theme.drop_idle()
@@ -71,22 +74,21 @@ class DropZone(QWidget):
         self.setAcceptDrops(True)
         self.setFixedSize(W, H)
 
-        inner = QWidget(self)
-        inner.setObjectName("zone")
-        inner.setGeometry(0, 0, W, H)
-        lay = QVBoxLayout(inner)
+        self.panel = ZonePanel(self)
+        self.panel.setGeometry(0, 0, W, H)
+        lay = QVBoxLayout(self.panel)
         lay.setContentsMargins(8, 8, 8, 8)
-        self.label = QLabel(IDLE_TEXT, alignment=Qt.AlignCenter)
+        self.label = ZoneLabel(IDLE_TEXT, alignment=Qt.AlignCenter)
         self.label.setWordWrap(True)
         lay.addWidget(self.label, 1)
 
         # 結果の直下に出すボタン（操作した場所で戻す・行き先を開く）
         rrow = QHBoxLayout()
         rrow.setSpacing(4)
-        self.btn_undo = QPushButton("↶ 戻す")
+        self.btn_undo = PillButton("↶ 戻す", self._reset_timer)  # 消えるまでの残り時間が見える
         self.btn_undo.setToolTip("今のドロップで移動・コピーしたファイルを元に戻します（Ctrl+Z）")
         self.btn_undo.clicked.connect(self._undo_drop)
-        self.btn_open = QPushButton("📂 開く")
+        self.btn_open = PillButton("📂 開く")
         self.btn_open.setToolTip("仕分けた先のフォルダを開きます")
         self.btn_open.clicked.connect(self._open_result)
         for b in (self.btn_undo, self.btn_open):
@@ -99,8 +101,8 @@ class DropZone(QWidget):
         # 落とす場所でモードを選ぶ受け口（大きめにして狙いやすく）
         brow = QHBoxLayout()
         brow.setSpacing(4)
-        self.box_submit = QLabel(BOX_TEXT["submit"], alignment=Qt.AlignCenter)
-        self.box_receive = QLabel(BOX_TEXT["receive"], alignment=Qt.AlignCenter)
+        self.box_submit = ZoneLabel(BOX_TEXT["submit"], alignment=Qt.AlignCenter)
+        self.box_receive = ZoneLabel(BOX_TEXT["receive"], alignment=Qt.AlignCenter)
         self.box_submit.setToolTip(
             "ここに落とす: 10_図面_作業用 と 11_図面_提出済\\日付_提出 に同時コピー"
             "（zip と、もう 10 にある図面は 11 のみ）")
@@ -111,7 +113,7 @@ class DropZone(QWidget):
             brow.addWidget(b)
         lay.addLayout(brow)
 
-        self.site_label = QLabel("（現場未設定）", alignment=Qt.AlignCenter)
+        self.site_label = ZoneLabel("（現場未設定）", alignment=Qt.AlignCenter)
         self.site_label.setStyleSheet(SITE_LABEL_CSS)
         lay.addWidget(self.site_label)
 
@@ -139,7 +141,11 @@ class DropZone(QWidget):
     def _paint_boxes(self):
         """提出・受領の受け口の見た目（ドラッグ中に指している枠を強調）"""
         c = theme.COLORS
+        self.panel.update()
         for mode, box in (("submit", self.box_submit), ("receive", self.box_receive)):
+            if theme.is_onair():  # 枠は板（ZonePanel）が描く
+                box.setStyleSheet(theme.ZONE_LABEL)
+                continue
             if self._hover == mode:
                 css = (f"background: {c['accent']}; color: {c['bg']};"
                        f" border: 2px solid #FFFFFF; font-weight: bold;")
@@ -151,6 +157,13 @@ class DropZone(QWidget):
     def set_site(self, path: str) -> None:
         """path: 現場フォルダ（ドライブ直下などフォルダ名が無ければパスのまま表示）"""
         self.site_label.setText(os.path.basename(path or "") or path or "（現場未設定）")
+        self.panel.update()
+
+    def _say(self, text: str, result=None):
+        """中央の表示を変える。result: 結果の札にする内容（件数, 提出/受領/空, [行, ...]）"""
+        self.panel.result = result
+        self.label.setText(text)
+        self.panel.update()
 
     def _move_to_corner(self):
         g = QApplication.primaryScreen().availableGeometry()
@@ -180,18 +193,19 @@ class DropZone(QWidget):
                 return mode
         return None
 
-    def _set_hover(self, mode):
-        if mode != self._hover:
+    def _set_hover(self, mode, entered=False):
+        if entered or mode != self._hover:
             self._hover = mode
             self._paint_boxes()
-        self.label.setText(f"⬇\n離して{MODE_TEXT[mode]}")
+            self.panel.aim(mode)
+        self._say(f"⬇\n離して{MODE_TEXT[mode]}")
 
     # ---------- D&D（即時仕分け） ----------
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             self._reset_timer.stop()
             self.setStyleSheet(self._active)
-            self._set_hover(self.mode_at(e.position().toPoint()))
+            self._set_hover(self.mode_at(e.position().toPoint()), entered=True)
             e.acceptProposedAction()
 
     def dragMoveEvent(self, e):
@@ -208,6 +222,7 @@ class DropZone(QWidget):
         e.acceptProposedAction()
         self._hover = None
         self._paint_boxes()
+        self.panel.release(dropped=True)
         # エクスプローラ側を待たせないため、ドロップ完了後に処理
         QTimer.singleShot(0, lambda: self._begin(paths, toggle))
 
@@ -232,11 +247,11 @@ class DropZone(QWidget):
             # 見つからない現場（ドライブ未接続・名前変更）に構成フォルダを作り直して
             # そこへ仕分けてしまわないよう、処理しない
             self.setStyleSheet(self._idle)
-            self.label.setText("⚠\n現場フォルダ\n未設定" if not base
-                               else "⚠\n現場フォルダが\n見つかりません")
+            self._say("⚠\n現場フォルダ\n未設定" if not base
+                      else "⚠\n現場フォルダが\n見つかりません")
             self._reset_timer.start(NOTICE_MS * 2)
             return
-        self.label.setText("⏳\n処理中…")
+        self._say("⏳\n処理中…")
         snap = drop_snapshot(paths)
         # 最近変化したファイルがなければ待たずに処理（エクスプローラの一覧からすぐ消える）
         wait_ms = int(WRITE_CHECK_INTERVAL * 1000) if snap else 0
@@ -261,7 +276,7 @@ class DropZone(QWidget):
                 sys.excepthook(*sys.exc_info())  # 想定外のエラーは error.log へ
             self.main_window.log(f"[エラー] ドロップを処理できませんでした: {e}")
             self.setStyleSheet(self._idle)
-            self.label.setText("⚠\n処理できません\n（ログ参照）")
+            self._say("⚠\n処理できません\n（ログ参照）")
             self.label.setToolTip(str(e))
             self._reset_timer.start(RESULT_MS)
             return
@@ -280,6 +295,7 @@ class DropZone(QWidget):
             on_progress=lambda v, _name: show(extracting=v))
         extracting = bool(n_zip)
         show(extracting=0 if extracting else None)
+        self.panel.stamp()
         self.main_window.refresh_inbox()
 
     def _show_result(self, base: str, ops: list, skipped: list, toggle,
@@ -311,7 +327,8 @@ class DropZone(QWidget):
             lines.append(f"⚠ {len(skipped)}件 未処理")
         if excluded:
             lines.append(f"⚠ {excluded}件 対象外")
-        self.label.setText("\n".join(lines))
+        self._say("\n".join(lines),
+                  (len(ops), mode if toggle else "", lines[1:]) if ops else None)
 
         tips = [f"{folder}: {n}件" for folder, n in summary]
         if skipped:
@@ -357,7 +374,7 @@ class DropZone(QWidget):
         lines = [f"↶\n{n}件 元に戻しました"] if n else []
         if left:  # 使用中など。履歴に残っているので後で戻せる
             lines.append(f"⚠ {left}件 戻せません\n（使用中など）")
-        self.label.setText("\n".join(lines) or "元に戻せる操作が\nありません")
+        self._say("\n".join(lines) or "元に戻せる操作が\nありません")
         self.label.setToolTip("ファイルを閉じてから、メイン画面の「履歴・Undo」で"
                               "もう一度元に戻せます" if left else "")
         self._reset_timer.start(RESULT_MS if left else NOTICE_MS)
@@ -372,9 +389,10 @@ class DropZone(QWidget):
         self._reset_timer.stop()
         self._clear_undo()
         self._hover = None
+        self.panel.release()
         self._paint_boxes()
         self.setStyleSheet(self._idle)
-        self.label.setText(IDLE_TEXT)
+        self._say(IDLE_TEXT)
         self.label.setToolTip("")
         if self._auto_shown:  # 「送る」のために一時表示していたら元どおり隠す
             self._auto_shown = False

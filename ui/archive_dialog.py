@@ -2,11 +2,11 @@
 """旧バージョン検知ダイアログ（完全承認制: チェックした項目だけ99へ）"""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QVBoxLayout,
+    QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout,
 )
 
 from core.versions import find_old_candidates
+from ui.parts import FxButton
 
 
 class ArchiveDialog(QDialog):
@@ -35,17 +35,17 @@ class ArchiveDialog(QDialog):
         lay.addWidget(self.list, 1)
 
         row = QHBoxLayout()
-        b_all = QPushButton("すべて選択")
+        b_all = FxButton("すべて選択")
         b_all.clicked.connect(lambda: self._set_all(Qt.Checked))
-        b_none = QPushButton("すべて解除")
+        b_none = FxButton("すべて解除")
         b_none.clicked.connect(lambda: self._set_all(Qt.Unchecked))
         row.addWidget(b_all)
         row.addWidget(b_none)
         row.addStretch()
-        b_ok = QPushButton("チェックした項目を 99 へ移動")
+        b_ok = FxButton("チェックした項目を 99 へ移動")
         b_ok.setObjectName("primary")
         b_ok.clicked.connect(self.accept)
-        b_cancel = QPushButton("キャンセル")
+        b_cancel = FxButton("キャンセル")
         b_cancel.clicked.connect(self.reject)
         row.addWidget(b_ok)
         row.addWidget(b_cancel)
