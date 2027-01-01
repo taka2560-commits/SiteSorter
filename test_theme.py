@@ -63,7 +63,16 @@ inbox = os.path.join(site, rules.INBOX)
 mw = MainWindow({"site_folder": site}); os.makedirs(site, exist_ok=True); mw.refresh_inbox()
 zone = DropZone(mw.settings, mw); mw.attach_zone(zone)
 mw.show(); zone.show(); wait(50)
-size_e = (mw.minimumSizeHint().width(), mw.minimumSizeHint().height())
+until(lambda: "GB" in mw.cap_label.text())  # 起動時の容量計算で字が変わる前に測らない
+def min_size():
+    return mw.minimumSizeHint().width(), mw.minimumSizeHint().height()
+def dump(name):  # 環境ごとの違いを調べるための記録
+    print("   ", name, min_size(), [mw.stack.widget(i).minimumSizeHint().width() for i in range(3)],
+          QFontInfo(mw.btn_undo.font()).family(), QFontInfo(mw.cap_label.font()).family(),
+          [(b.text(), b.minimumSizeHint().width()) for b in mw.stack.widget(0).findChildren(QPushButton)],
+          mw.cap_label.minimumSizeHint().width())
+size_e = min_size()
+dump("アース")
 
 def pick_theme(key):
     i = mw.theme_combo.findData(key)
@@ -72,6 +81,7 @@ def pick_theme(key):
 pick_theme("onair")
 check("設定で「深夜放送」を選べて、次の起動でも残る",
       theme.is_onair() and config.load_settings()["theme"] == "onair")
+dump("深夜放送")
 check("同梱の書体で表示する（パソコンに入っていなくてもよい）",
       all("M PLUS 1" in QFontInfo(theme.font(14, w)).family() for w in (500, 700, 900))
       and "Anton" in QFontInfo(theme.font(40, num=True)).family())
@@ -232,8 +242,8 @@ del SlipDlg.exec
 for name in ("night", "earth"):
     pick_theme(name); mw.nav.setCurrentRow(2); wait(20); mw.nav.setCurrentRow(0)
     check(f"ほかのテーマには切り替えの動きを付けない（{name}）", not mw.page_stage.isVisible())
-check("深夜放送から戻すと、窓の最小の大きさも元どおり",
-      (mw.minimumSizeHint().width(), mw.minimumSizeHint().height()) == size_e)
+dump("アースへ戻した")
+check("深夜放送から戻すと、窓の最小の大きさも元どおり", min_size() == size_e)
 for name in theme.THEMES:  # 全部の画面を描いてみる
     pick_theme(name)
     for i in range(3):

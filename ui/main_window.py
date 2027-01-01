@@ -531,7 +531,7 @@ class MainWindow(QMainWindow):
         rowS.addStretch()
         layout.addLayout(rowS)
 
-        self.chk_motion = Rocker("画面の動きを付ける（切にすると動きだけが止まり、表示と操作は変わりません）")
+        self.chk_motion = Rocker("画面の動きを付ける（切でも表示と操作は変わりません）")
         self.chk_motion.setChecked(fx.on)
         self.chk_motion.toggled.connect(self._save_motion)
         layout.addWidget(self.chk_motion)
